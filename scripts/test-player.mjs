@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+const idSource = await readFile(new URL('../src/lib/client-id.ts', import.meta.url), 'utf8');
+const idJs = ts.transpileModule(idSource, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
+const idModule = `data:text/javascript;base64,${Buffer.from(idJs).toString('base64')}`;
+
 async function source(name) {
   const code = await readFile(new URL(`../src/player/${name}.ts`,import.meta.url),'utf8');
-  const js = ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
+  const js = ts.transpileModule(code.replaceAll('@/lib/client-id', idModule),{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
   return import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 }
 const {progressSession}=await source('progress-session');
@@ -68,3 +72,23 @@ assert.equal(seekedQuery.get('episode'), '3'); assert.equal(seekedQuery.get('vid
 assert.equal(seekedQuery.has('startTimeTicks'), false); assert.equal(torrentStreamStartSeconds(seeked), 123.5);
 assert.ok(sent.every(value => Number.isSafeInteger(value.recordedAt)));
 console.log('Torrent episode resume identity, seek offsets and progress timestamps checked');
+
+const bridge = await source('castBridge');
+const originalFetch = globalThis.fetch;
+try {
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return new Response(JSON.stringify({ status: { connected: true, playerState: 'PAUSED', currentTime: 42 } }));
+  };
+  assert.equal((await bridge.controlCastBridge('seek', 42)).currentTime, 42);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { action: 'seek', value: 42 });
+  assert.equal((await bridge.fetchCastBridgeStatus()).playerState, 'PAUSED');
+  assert.equal(requests[1].init.cache, 'no-store');
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Chromecast failed to load media: LOAD_FAILED' }), { status: 502 });
+  await assert.rejects(bridge.loadCastBridgeMedia({ deviceId: 'tv', contentUrl: 'http://fixture/movie', title: 'Movie' }), /LOAD_FAILED/);
+  await assert.rejects(bridge.controlCastBridge('pause'), /LOAD_FAILED/);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('Cast bridge controls, status and receiver error checks passed');

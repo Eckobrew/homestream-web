@@ -1,3 +1,4 @@
+import { createClientId } from '@/lib/client-id';
 /** Cast SDK interaction is kept behind this narrow adapter for testable subtitle selection. */
 export function selectCastSubtitles(sdk: { createRequest(ids: number[]): unknown; editTracks(request: unknown, success: () => void, failure: () => void): void }, index: number) {
   sdk.editTracks(sdk.createRequest(index < 0 ? [] : [index + 1]), () => {}, () => {});
@@ -18,7 +19,7 @@ type CapabilitySession = {
 
 export function requestCastCapabilities(session: CapabilitySession): Promise<{ video: string; audioCodecs?: string } | undefined> {
   return new Promise(resolve => {
-    const requestId = crypto.randomUUID();
+    const requestId = createClientId();
     const finish = (capabilities?: { video: string; audioCodecs?: string }) => {
       clearTimeout(timer);
       try { session.removeMessageListener(CAST_NAMESPACE, receive); } catch { /* Session already ended. */ }

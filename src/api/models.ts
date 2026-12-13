@@ -81,9 +81,14 @@ export interface CastMember {
 }
 
 export interface MediaItem {
+  recommendation?: { id: string; rowId: string; artwork?: string };
+  playbackAvailability?: { state: 'unknown' | 'release_found' | 'playable' | 'unavailable' | 'temporary_failure'; checkedAt?: number; expiresAt?: number; reason?: string };
   id: string;
   title: string;
   originalTitle?: string;
+  originalLanguage?: string;
+  originCountries?: string[];
+  keywords?: string[];
   overview: string;
   type: MediaType;
   posterUrl: string;
@@ -320,17 +325,18 @@ export interface RequestedItem {
 }
 export interface RequestedResponse { items: RequestedItem[]; warnings: string[]; updatedAt: string; }
 export interface IntegrationSummary {
-  id: 'qbittorrent' | 'slskd' | 'bookshelf' | 'radarr' | 'sonarr' | 'tmdb' | 'spotify';
+  id: 'qbittorrent' | 'slskd' | 'bookshelf' | 'radarr' | 'sonarr' | 'tmdb' | 'spotify' | 'trakt';
   name: string;
   url: string;
   configured: boolean;
   credentialSet: boolean;
+  enabled?: boolean;
   username?: string;
   qualityProfileId?: number;
   qualityProfiles?: Array<{ id: number; name: string }>;
   qualityPreference?: 'mp3-320' | 'flac' | 'any-lossless' | 'mp3-any';
 }
-export interface IntegrationsResponse { integrations: IntegrationSummary[]; downloadsPath: string; booksPath?: string; musicPath?: string; }
+export interface IntegrationsResponse { integrations: IntegrationSummary[]; features?: { youtubeEnabled: boolean }; downloadsPath: string; booksPath?: string; musicPath?: string; }
 
 export interface YouTubeSearchResult {
   id: string;

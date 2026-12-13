@@ -18,7 +18,8 @@ export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,
    };
    const hls=/mpegurl/i.test(contentType)||url.includes('.m3u8');
    video.addEventListener('canplay',ready);
-   if(hls&&Hls.isSupported()){
+   const nativeHls = hls && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+   if(hls && !nativeHls && Hls.isSupported()){
      const player=new Hls({enableWorker:true,backBufferLength:90,startPosition:Math.max(0,resumeSeconds)});hlsRef.current=player;
      let mediaRetried = false;
      player.on(Hls.Events.ERROR, (_event, data) => {

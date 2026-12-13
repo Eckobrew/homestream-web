@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, X, Home, Tv, Film, Download, Users, ChevronDown, Plus, Server, LogOut, Menu, Compass, ShieldCheck, ListChecks, Music, Disc, Mic2, ListMusic, BookOpen, Youtube, Layers, Settings2, PlaySquare, RefreshCw } from 'lucide-react';
+import { Search, X, Home, Tv, Film, Download, Users, ChevronDown, Plus, Server, LogOut, Menu, Compass, ShieldCheck, ListChecks, Music, Disc, Mic2, ListMusic, BookOpen, Youtube, Layers, Settings2, PlaySquare, RefreshCw, Activity } from 'lucide-react';
 import { useProfile } from '@/context/ProfileContext';
 
 export type NavHub = 'home' | 'movies' | 'series' | 'music' | 'books' | 'youtube' | 'admin';
@@ -180,6 +180,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     { id: 'playback', label: 'Playback' },
                     { id: 'maintenance', label: 'Maintenance' },
                     { id: 'downloads', label: 'Downloads' },
+                    { id: 'diagnostics', label: 'Diagnostics' },
                     { id: 'system', label: 'System & Profiles' },
                   ]
               ).map((t) => (
@@ -525,6 +526,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             { id: 'playback', label: 'Playback', icon: PlaySquare },
             { id: 'maintenance', label: 'Maint', icon: RefreshCw },
             { id: 'downloads', label: 'Downloads', icon: Download },
+            { id: 'diagnostics', label: 'Diag', icon: Activity },
             { id: 'system', label: 'System', icon: ShieldCheck },
           ].map(({ id, label, icon: Icon }) => (
             <button

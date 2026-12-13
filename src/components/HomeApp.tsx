@@ -1,7 +1,9 @@
 'use client';
+import { trackRecommendation, playbackRecommendation } from '@/lib/recommendation-client';
+import { setRecommendationProfile } from '@/lib/recommendation-client';
 import { apiFetch } from '@/api/client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { DiscoverHub } from '@/components/DiscoverHub';
 import { RequestedPanel } from '@/components/RequestedPanel';
 import { AdminIntegrations } from '@/components/AdminIntegrations';
@@ -19,7 +21,7 @@ import { Sidebar } from '@/components/Sidebar';
 import { LibraryCatalog } from '@/components/LibraryCatalog';
 import { YouTubeHub } from '@/components/YouTubeHub';
 import { MediaItem, MediaRowSection, Episode, MusicTrack } from '@/types';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { useProfile } from '@/context/ProfileContext';
 import { InitialSetupModal } from '@/components/InitialSetupModal';
 import { AuthModal } from '@/components/AuthModal';
@@ -63,7 +65,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   const [musicSubTab, setMusicSubTab] = useState<'albums' | 'artists' | 'songs' | 'playlists'>('albums');
   const [booksSubTab, setBooksSubTab] = useState<'shelf' | 'discover' | 'downloads'>('shelf');
   const [youtubeSubTab, setYoutubeSubTab] = useState<'home' | 'search' | 'subscriptions' | 'queue' | 'archive'>('home');
-  const [adminSubTab, setAdminSubTab] = useState<'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system'>(
+  const [adminSubTab, setAdminSubTab] = useState<'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system' | 'diagnostics'>(
     initialTab === 'downloads' ? 'downloads' : 'modules'
   );
   const [collections, setCollections] = useState<Array<{ id: string; name: string; itemIds: string[] }>>([]);
@@ -93,6 +95,16 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    setRecommendationProfile(activeProfile?.id);
+    homeSequence.current++;
+    for (const type of ['movies', 'series', 'requests'] as const) categorySequence.current[type]++;
+    feedPageAbort.current?.abort(); pageLoading.current = false;
+    setSections([]); setHero(null); setHeroItems([]); setRequestSections([]);
+    setPlayingState(null); setModalItem(null);
+    setMovieCategories([]); setTvCategories([]); setRequestCategories([]); setFeedCursor(undefined);
+  }, [activeProfile?.id]);
 
   const loadCollections = useCallback(() => {
     apiFetch('/api/collections')
@@ -128,11 +140,17 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   } | undefined>(undefined);
 
   // Server metadata for UI
-  const [serverConfig, setServerConfig] = useState<{ appName?: string }>({
+  const [serverConfig, setServerConfig] = useState<{ appName?: string; youtubeEnabled?: boolean }>({
     appName: '',
   });
 
   useEffect(() => { setServerConfig(previous => ({...previous,appName:configuredAppName})); },[configuredAppName]);
+
+  useEffect(() => {
+    if (serverConfig.youtubeEnabled === false && (activeLibrary === 'youtube' || activeTab === 'youtube')) {
+      setActiveTab('home'); setActiveLibrary(null);
+    }
+  }, [serverConfig.youtubeEnabled, activeLibrary, activeTab]);
 
   // Local/Tailscale vs External Internet Authentication State
   const [authStatus, setAuthStatus] = useState<{
@@ -184,11 +202,16 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     }
   };
 
+  const categorySequence = useRef({ movies: 0, series: 0, requests: 0 });
+  const homeSequence = useRef(0);
   const fetchCategories = useCallback(async (type: 'movies' | 'series' | 'requests') => {
+    const sequence = ++categorySequence.current[type];
     try {
-      const res = await apiFetch(`/api/categories/${type}`);
+      const profileQuery = activeProfile?.id ? `?userId=${encodeURIComponent(activeProfile.id)}` : '';
+      const res = await apiFetch(`/api/categories/${type}${profileQuery}`);
       if (res.ok) {
         const data = await res.json();
+        if (sequence !== categorySequence.current[type]) return;
         if (type === 'movies') {
           setMovieCategories(data.sections || []);
         } else if (type === 'series') {
@@ -200,26 +223,49 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     } catch (e) {
       console.warn(`Failed to fetch ${type} categories:`, e);
     }
-  }, []);
+  }, [activeProfile?.id]);
 
   const [loadError, setLoadError] = useState('');
-  const loadHomeData = useCallback(async (userId?: string) => {
+  const [feedCursor, setFeedCursor] = useState<string>();
+  const [feedPending, setFeedPending] = useState(false);
+  const [feedPageError, setFeedPageError] = useState(false);
+  const feedSentinel = useRef<HTMLDivElement>(null);
+  const pageLoading = useRef(false);
+  const feedPageAbort = useRef<AbortController | null>(null);
+  const feedId = useRef<string | undefined>(undefined);
+  const [feedVersion, setFeedVersion] = useState(0);
+  const loadHomeData = useCallback(async (userId?: string, background = false) => {
+    const sequence = background ? homeSequence.current : ++homeSequence.current;
     try {
-      setLoading(true); setLoadError('');
+      if (!background) setLoading(true);
+      setLoadError('');
       const targetUserId = userId || activeProfile?.id;
-      const homeUrl = targetUserId ? `/api/home?userId=${targetUserId}` : '/api/home';
+      const homeUrl = `/api/home?pageSize=6${background ? '&utilityOnly=1' : ''}${targetUserId ? `&userId=${encodeURIComponent(targetUserId)}` : ''}`;
       const [homeRes, configRes] = await Promise.all([
         apiFetch(homeUrl),
         apiFetch('/api/config'),
       ]);
 
+      if (sequence !== homeSequence.current) return;
       if (!homeRes.ok) { const error = await homeRes.json(); setLoadError(error.error || 'Your media server is unavailable. Please try again.'); setSections([]); setHero(null); setHeroItems([]); setRequestSections([]); }
       if (homeRes.ok) {
         const homeData = await homeRes.json();
+        if (sequence !== homeSequence.current) return;
+        if (background) {
+          const utility = new Set(['continue-watching', 'watchlist', 'my-list']);
+          setSections(current => {
+            const live = (homeData.sections || []).filter((row: MediaRowSection) => utility.has(row.id));
+            return [...live, ...current.filter(row => !utility.has(row.id))];
+          });
+          return;
+        }
+        feedId.current = homeData.feedId;
+        setFeedCursor(homeData.nextCursor); setFeedPending(Boolean(homeData.recommendationsPending));
+        setFeedPageError(false);
         setHero(homeData.hero || null);
         setHeroItems(homeData.heroItems || (homeData.hero ? [homeData.hero] : []));
         setSections(homeData.sections || []);
-        setRequestSections(homeData.requestSections || []);
+        setRequestSections([...(homeData.sections || []).filter((row: MediaRowSection) => row.id.startsWith('recommended')), ...(homeData.requestSections || [])]);
         setIsDemoMode(Boolean(homeData.isDemoMode));
       }
 
@@ -233,15 +279,72 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     } catch (err) {
       console.error('Failed to load home data:', err);
     } finally {
-      setLoading(false);
+      if (sequence === homeSequence.current) setLoading(false);
     }
   }, [activeProfile?.id]);
 
+  const loadFeedPage = useCallback(async () => {
+    if (!feedCursor || pageLoading.current) return;
+    const sequence = homeSequence.current, expectedFeed = feedId.current;
+    pageLoading.current = true; setFeedPageError(false);
+    const controller = new AbortController(); feedPageAbort.current = controller;
+    try {
+      const response = await apiFetch(`/api/home?pageSize=6&cursor=${encodeURIComponent(feedCursor)}${activeProfile?.id ? `&userId=${encodeURIComponent(activeProfile.id)}` : ''}`, { signal: controller.signal });
+      if (response.status === 409) {
+        const fresh = await apiFetch(`/api/home?pageSize=6${activeProfile?.id ? `&userId=${encodeURIComponent(activeProfile.id)}` : ''}`, { signal: controller.signal });
+        if (!fresh.ok) throw new Error('Feed unavailable');
+        const restart = await fresh.json();
+        if (sequence === homeSequence.current && expectedFeed === feedId.current) {
+          setSections(current => { const rows = new Map(current.map(row => [row.id, row])); (restart.sections || []).forEach((row: MediaRowSection) => { if (!rows.has(row.id)) rows.set(row.id, row); }); return [...rows.values()]; });
+          feedId.current = restart.feedId;
+          setFeedCursor(restart.nextCursor); setFeedPending(Boolean(restart.recommendationsPending));
+          setFeedVersion(version => version + 1);
+        }
+        return;
+      }
+      if (!response.ok) throw new Error('Feed unavailable');
+      const data = await response.json();
+      if (sequence !== homeSequence.current || expectedFeed !== feedId.current) return;
+      setSections(current => {
+        const incoming = data.sections || [];
+        const existing = current;
+        const rows = new Map(existing.map(row => [row.id, row]));
+        incoming.forEach((row: MediaRowSection) => !rows.has(row.id) && rows.set(row.id, row));
+        return [...rows.values()];
+      });
+      setRequestSections(current => [...new Map([...current, ...(data.sections || []).filter((row: MediaRowSection) => row.id.startsWith('recommended')), ...(data.requestSections || [])].map(row => [row.id, row])).values()]);
+      if (feedPending && data.hero !== undefined) setHero(current => current || data.hero);
+      if (feedPending && data.heroItems) setHeroItems(current => current.length ? current : data.heroItems);
+      setFeedCursor(data.nextCursor); setFeedPending(Boolean(data.recommendationsPending)); setFeedVersion(version => version + 1);
+    } catch { if (sequence === homeSequence.current) setFeedPageError(true); }
+    finally { if (feedPageAbort.current === controller) { pageLoading.current = false; feedPageAbort.current = null; } }
+  }, [feedCursor, activeProfile?.id, feedPending, loadHomeData]);
+
   useEffect(() => {
-    const saved = () => { void loadHomeData(activeProfile?.id); };
+    if (!feedCursor || loading || activeTab === 'discover') return;
+    if (feedPageError) { const timer = setTimeout(() => void loadFeedPage(), 8000); return () => clearTimeout(timer); }
+    if (feedPending) { const timer = setTimeout(() => void loadFeedPage(), 2000); return () => clearTimeout(timer); }
+    const sentinel = feedSentinel.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadFeedPage(); }, { rootMargin: '800px' });
+    observer.observe(sentinel); return () => observer.disconnect();
+  }, [feedCursor, feedPending, feedPageError, loadFeedPage, feedVersion, loading, activeTab]);
+
+  useEffect(() => {
+    const saved = () => {
+      void loadHomeData(activeProfile?.id, true);
+      void fetchCategories('movies');
+      void fetchCategories('series');
+    };
     window.addEventListener('homestream-progress-saved', saved);
-    return () => window.removeEventListener('homestream-progress-saved', saved);
-  }, [loadHomeData, activeProfile?.id]);
+    window.addEventListener('homestream-watchlist-updated', saved);
+    window.addEventListener('homestream-taste-updated', saved);
+    return () => {
+      window.removeEventListener('homestream-progress-saved', saved);
+      window.removeEventListener('homestream-watchlist-updated', saved);
+      window.removeEventListener('homestream-taste-updated', saved);
+    };
+  }, [loadHomeData, activeProfile?.id, fetchCategories]);
 
   useEffect(() => {
     checkAuth();
@@ -260,7 +363,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     return () => window.removeEventListener('homeflix-profile-changed', handleProfileChanged);
   }, [loadHomeData]);
 
-  useEffect(()=>{const changed=()=>{void loadHomeData();void refreshProfiles();};window.addEventListener('homestream-integrations-updated',changed);return()=>window.removeEventListener('homestream-integrations-updated',changed);},[loadHomeData,refreshProfiles]);
+  useEffect(()=>{const changed=()=>{void loadHomeData(undefined, true);void refreshProfiles();};window.addEventListener('homestream-integrations-updated',changed);return()=>window.removeEventListener('homestream-integrations-updated',changed);},[loadHomeData,refreshProfiles]);
 
   // Deep linking and clean SEO routing on initial URL mount & browser navigation
   useEffect(() => {
@@ -323,10 +426,6 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   // Prefetch categories and support keyboard shortcut [ for sidebar
   useEffect(() => {
     // Background prefetch
-    fetchCategories('movies');
-    fetchCategories('series');
-    fetchCategories('requests');
-
     const handleKey = (e: KeyboardEvent) => {
       const activeTag = (e.target as HTMLElement)?.tagName;
       if (['INPUT', 'TEXTAREA'].includes(activeTag)) return;
@@ -338,6 +437,8 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [fetchCategories]);
+
+  useEffect(() => { if (activeTab === 'discover') void fetchCategories('requests'); else if (activeTab === 'movies') void fetchCategories('movies'); else if (activeTab === 'series') void fetchCategories('series'); }, [activeTab, fetchCategories]);
 
   // Handlers with URL synchronization
   const handleTabChange = (tab: string) => {
@@ -399,16 +500,17 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     else if (currentHub === 'music') setMusicSubTab(subTab as 'albums' | 'artists' | 'songs' | 'playlists');
     else if (currentHub === 'books') setBooksSubTab(subTab as 'shelf' | 'discover' | 'downloads');
     else if (currentHub === 'youtube') setYoutubeSubTab(subTab as 'home' | 'search' | 'subscriptions' | 'queue' | 'archive');
-    else if (currentHub === 'admin') setAdminSubTab(subTab as 'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system');
+    else if (currentHub === 'admin') setAdminSubTab(subTab as 'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system' | 'diagnostics');
   };
 
-  const handlePlay = (item: MediaItem, episode?: Episode) => {
+  const handlePlay = useCallback((item: MediaItem, episode?: Episode) => {
     setMusic(null);
-    setPlayingState({ item, episode });
+    trackRecommendation(item, 'attempt');
+    setPlayingState({ item: playbackRecommendation(item), episode });
     if (typeof window !== 'undefined') {
       window.history.pushState(null, '', mediaPlayPath(item));
     }
-  };
+  }, []);
 
   const handleClosePlayer = () => {
     setPlayingState(null);
@@ -417,12 +519,12 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     }
   };
 
-  const handleOpenModal = (item: MediaItem) => {
+  const handleOpenModal = useCallback((item: MediaItem) => {
     setModalItem(item);
     if (typeof window !== 'undefined') {
       window.history.pushState(null, '', mediaDetailPath(item));
     }
-  };
+  }, []);
 
   const handleCloseModal = () => {
     setModalItem(null);
@@ -431,10 +533,10 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     }
   };
 
-  const handleRequest = (item: MediaItem, seasons?: number[], episode?: Episode) => {
+  const handleRequest = useCallback((item: MediaItem, seasons?: number[], episode?: Episode) => {
     setRequestItem(item);
     setRequestTarget(seasons || episode ? { seasons, episode } : undefined);
-  };
+  }, []);
 
   const handleRequestSuccess = (requestedItem: MediaItem) => {
     const updated: MediaItem = {
@@ -488,116 +590,33 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       list.push(sec);
     };
 
-    if (activeTab === 'movies') {
+    if (activeTab === 'movies' || activeTab === 'series') {
+      const movies = activeTab === 'movies';
+      const type = movies ? 'Movie' : 'Series';
       const res: MediaRowSection[] = [];
       const seen = new Set<string>();
-
-      // 1. Continue Watching (Movies only)
-      const cw = sections.find((s) => s.id === 'continue-watching');
-      if (cw) {
-        pushUnique(res, seen, { ...cw, items: cw.items.filter((i) => i.type === 'Movie') });
+      const cw = sections.find(row => row.id === 'continue-watching');
+      if (cw) pushUnique(res, seen, { ...cw, items: cw.items.filter(item => movies ? item.type === 'Movie' : item.type !== 'Movie') });
+      const saved = watchlistItems.filter(item => movies ? item.type === 'Movie' : item.type !== 'Movie');
+      if (saved.length) pushUnique(res, seen, { id: `my-list-${activeTab}`, title: 'My List', items: saved });
+      const categories = movies ? movieCategories : tvCategories;
+      const ranked = categories.some(row => row.id.startsWith('recommended'))
+        ? categories : sections.filter(row => row.id.startsWith('recommended'));
+      for (const row of ranked) {
+        pushUnique(res, seen, { ...row, items: row.items.filter(item => item.type === type) });
       }
-
-      // 2. My List (Movies only)
-      const movieWatchlist = watchlistItems.filter((i) => i.type === 'Movie');
-      if (movieWatchlist.length > 0) {
-        pushUnique(res, seen, { id: 'my-list-movies', title: 'My List', items: movieWatchlist });
+      if (!ranked.length) {
+        for (const row of categories) pushUnique(res, seen, row);
       }
-
-      // 3. Top 10 Movies Today
-      const top10Movies = sections.find((s) => s.id === 'top-10')?.items.filter((i) => i.type === 'Movie') || [];
-      const fallbackTopMovies = requestSections.find((s) => s.id === 'requests-top-movies')?.items || [];
-      const topMovieItems = (top10Movies.length >= 3 ? top10Movies : fallbackTopMovies).slice(0, 10);
-      if (topMovieItems.length > 0) {
-        pushUnique(res, seen, { id: 'top-10-movies', title: 'Top 10 Movies Today', items: topMovieItems, isTop10: true });
-      }
-
-      // 4. Recommended Movies
-      const recMovies =
-        movieCategories.find((s) => s.id === 'recommended-movies') ||
-        sections.find((s) => s.id === 'recommended-movies');
-      pushUnique(res, seen, recMovies);
-
-      // 5. Trending Movies
-      const trendingMovies = sections
-        .find((s) => s.id === 'trending-tmdb')
-        ?.items.filter((i) => i.type === 'Movie') || [];
-      if (trendingMovies.length > 0) {
-        pushUnique(res, seen, { id: 'trending-movies', title: 'Trending Movies', items: trendingMovies });
-      }
-
-      // 6. Recently Added Movies
-      pushUnique(res, seen, sections.find((s) => s.id === 'recent-movies'));
-
-      // 7. Genre & Curated Movie Rows (25 per row from TMDB)
-      if (movieCategories.length > 0) {
-        for (const cat of movieCategories) {
-          pushUnique(res, seen, cat);
-        }
-      }
-
-      return res;
-    }
-
-    if (activeTab === 'series') {
-      const res: MediaRowSection[] = [];
-      const seen = new Set<string>();
-
-      // 1. Continue Watching (Series and Episodes only)
-      const cw = sections.find((s) => s.id === 'continue-watching');
-      if (cw) {
-        pushUnique(res, seen, { ...cw, items: cw.items.filter((i) => i.type === 'Series' || i.type === 'Episode') });
-      }
-
-      // 2. My List (Series and Episodes only)
-      const tvWatchlist = watchlistItems.filter((i) => i.type === 'Series' || i.type === 'Episode');
-      if (tvWatchlist.length > 0) {
-        pushUnique(res, seen, { id: 'my-list-series', title: 'My List', items: tvWatchlist });
-      }
-
-      // 3. Top 10 TV Shows Today
-      const top10Tv = sections.find((s) => s.id === 'top-10')?.items.filter((i) => i.type === 'Series') || [];
-      const fallbackTopTv = requestSections.find((s) => s.id === 'requests-top-tv')?.items || [];
-      const topTvItems = (top10Tv.length >= 3 ? top10Tv : fallbackTopTv).slice(0, 10);
-      if (topTvItems.length > 0) {
-        pushUnique(res, seen, { id: 'top-10-series', title: 'Top 10 TV Shows Today', items: topTvItems, isTop10: true });
-      }
-
-      // 4. Recommended TV Shows
-      const recTv =
-        tvCategories.find((s) => s.id === 'recommended-tv-shows') ||
-        sections.find((s) => s.id === 'recommended-tv-shows');
-      pushUnique(res, seen, recTv);
-
-      // 5. Trending TV Shows
-      const trendingTv = sections
-        .find((s) => s.id === 'trending-tmdb')
-        ?.items.filter((i) => i.type === 'Series') || [];
-      if (trendingTv.length > 0) {
-        pushUnique(res, seen, { id: 'trending-series', title: 'Trending TV Shows', items: trendingTv });
-      }
-
-      // 6. Recently Added TV Shows
-      pushUnique(res, seen, sections.find((s) => s.id === 'recent-series'));
-
-      // 7. Genre & Curated TV Rows (25 per row from TMDB)
-      if (tvCategories.length > 0) {
-        for (const cat of tvCategories) {
-          pushUnique(res, seen, cat);
-        }
-      }
-
+      pushUnique(res, seen, sections.find(row => row.id === (movies ? 'recent-movies' : 'recent-series')));
       return res;
     }
 
     if (activeTab === 'discover') {
       const res: MediaRowSection[] = [];
 
-      // 1. Recommended for You (based on profile's watched content)
-      const recommended = requestSections.find((s) => s.id === 'requests-recommended');
-      if (recommended && recommended.items.length > 0) {
-        res.push(recommended);
-      }
+      // Preserve the backend's personalised row selection and ordering.
+      res.push(...requestSections.filter(row => row.id.startsWith('recommended')));
 
       // 2. Popular Titles (including both movies and shows)
       const popular = requestSections.find((s) => s.id === 'requests-popular') ||
@@ -630,7 +649,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       return res;
     }
 
-    // Default 'home' tab: Netflix-style order + TMDB categories (25 per row)
+    // Utility rows stay accessible; recommendation rows retain the backend's order.
     const res: MediaRowSection[] = [];
     const seen = new Set<string>();
     const homeSections = sections.filter((s) => s.id !== 'my-requests');
@@ -646,14 +665,17 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
         pushUnique(res, seen, sec);
       }
     }
-    pushUnique(res, seen, homeSections.find((s) => s.id === 'trending-tmdb'));
+    if (!homeSections.some(row => row.id === 'recommended-trending')) {
+      pushUnique(res, seen, homeSections.find((s) => s.id === 'trending-tmdb'));
+    }
     pushUnique(res, seen, homeSections.find((s) => s.id === 'recent-movies'));
     pushUnique(res, seen, homeSections.find((s) => s.id === 'recent-series'));
     for (const sec of homeSections) {
+      if (sec.id === 'trending-tmdb' && homeSections.some(row => row.id === 'recommended-trending')) continue;
       pushUnique(res, seen, sec);
     }
-    for (const cat of requestCategories) {
-      pushUnique(res, seen, cat);
+    if (!homeSections.some(row => row.id.startsWith('recommended'))) {
+      for (const cat of requestCategories) pushUnique(res, seen, cat);
     }
     return res;
   }, [sections, requestSections, watchlistItems, activeTab, movieCategories, tvCategories, requestCategories]);
@@ -720,6 +742,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
 
       {/* Hideable Hub Sidebar */}
       <Sidebar
+        youtubeEnabled={serverConfig.youtubeEnabled !== false}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         activeLibrary={
@@ -757,7 +780,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
           onOpenModal={handleOpenModal}
           onRequest={handleRequest}
         />
-      ) : activeLibrary === 'youtube' || activeTab === 'youtube' ? (
+      ) : serverConfig.youtubeEnabled !== false && (activeLibrary === 'youtube' || activeTab === 'youtube') ? (
         /* Dedicated YouTube Hub with Search, Stream, Subscriptions, Queue, and Archive */
         <YouTubeHub
           onPlay={handlePlay}
@@ -818,12 +841,12 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       ) : activeTab==='discover' ? (
         <DiscoverHub key={activeProfile?.id || 'default'} sections={displayedSections} onPlay={handlePlay} onOpenModal={handleOpenModal} onRequest={handleRequest} onMusic={(tracks,index)=>{setPlayingState(null);setMusic({tracks,index});}} onAdmin={()=>handleTabChange('admin')}/>
       ) : loading ? (
-        /* Loading Skeleton */
-        <div className="h-screen w-full flex flex-col items-center justify-center space-y-4 pt-28 text-center px-4" style={{ minHeight: '70vh', textAlign: 'center', paddingTop: '7rem' }}>
-          <Loader2 size={48} className="animate-spin text-red-600 mx-auto" />
-          <p className="text-sm font-semibold tracking-wide text-neutral-400 uppercase">
-            Loading {serverConfig.appName || 'HomeStream'}...
-          </p>
+        <div aria-busy="true" aria-label="Loading your recommendations" className="pt-28 px-4 md:px-12 space-y-8 min-h-screen">
+          <div className="h-[35vh] rounded bg-neutral-900 motion-safe:animate-pulse" />
+          {[0, 1, 2].map(row => <div key={row} className="space-y-3 overflow-hidden" aria-hidden="true">
+            <div className="h-6 w-48 rounded bg-neutral-800" />
+            <div className="flex gap-3">{[0, 1, 2, 3, 4].map(card => <div key={card} className="shrink-0 w-48 sm:w-56 md:w-64 aspect-video rounded bg-neutral-900 motion-safe:animate-pulse" />)}</div>
+          </div>)}
         </div>
       ) : (
         /* Main Home Content */
@@ -853,7 +876,8 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
           <div className={`relative z-20 ${displayedHeroItems.length > 0 ? '-mt-16 md:-mt-24' : 'pt-20 md:pt-24'} space-y-2 md:space-y-4 pb-20`}>
             {displayedSections.map((section) => (
               <MediaRow
-                key={section.id}
+                key={`${activeProfile?.id || 'default'}:${section.id}`}
+                rowId={section.id}
                 title={section.title}
                 items={section.items}
                 isTop10={section.isTop10}
@@ -863,6 +887,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
               />
             ))}
 
+            {feedCursor && <div ref={feedSentinel} className="h-px" aria-hidden="true" />}
             {/* Custom Collections Browser */}
             <div className="px-4 md:px-12 pt-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

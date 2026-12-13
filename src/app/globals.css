@@ -100,7 +100,6 @@ video::cue {
 /* Card hover glow and smooth transitions */
 .media-card {
   transition: transform 300ms cubic-bezier(0.2, 0, 0.2, 1), box-shadow 300ms ease;
-  will-change: transform;
 }
 
 .media-card:hover {
@@ -114,4 +113,30 @@ video::cue {
 
 .pt-safe {
   padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+/* Touch browsing has no expanded hover cards. Keep rows separate and avoid
+   retaining large filtered layers as the user moves through the library. */
+@media (hover: none), (pointer: coarse) {
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .media-row-container { margin-block: 0; }
+  .media-row-track {
+    padding-block: 0.75rem;
+    pointer-events: auto;
+    scroll-behavior: auto;
+  }
+  .media-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 175px;
+  }
+  .catalog-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
+  }
+  .media-card [class*="group-hover:scale-"] { transform: none; }
+  .media-card:hover { box-shadow: none; }
 }

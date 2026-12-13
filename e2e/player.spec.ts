@@ -46,6 +46,10 @@ test('resume, pause, seek, subtitles, episode changes and close preserve the pla
   await page.keyboard.press('c');
   await page.getByRole('button',{name:'English',exact:true}).click();
   await expect.poll(()=>page.locator('video').first().evaluate(video=>(video as HTMLVideoElement).textTracks[0]?.mode)).toBe('hidden');
+  await expect(page.getByText('Test captions', { exact: true })).toBeVisible();
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'Off', exact: true }).click();
+  await expect(page.getByText('Test captions', { exact: true })).toHaveCount(0);
   await page.keyboard.press('n');
   await expect.poll(()=>progress.some(value=>value.itemId==='episode1'&&value.isStopped===true)).toBe(true);
   await expect(page.getByText(/Episode 2/).first()).toBeVisible();

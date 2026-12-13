@@ -1,9 +1,12 @@
 'use client';
 import { apiFetch } from '@/api/client';
+import { observeVisible } from '@/lib/viewport';
+import { requestPresentation, trackRecommendation, type Presentation } from '@/lib/recommendation-client';
+import { cardArtwork } from '@/lib/card-artwork';
 import { tmdbIdFor, torrentStreamUrl } from '@/player/torrent-stream';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Plus, Check, ThumbsUp, ChevronDown, Download, Clock, Volume2, VolumeX } from 'lucide-react';
+import { Play, Plus, Check, ChevronDown, Download, Clock, Volume2, VolumeX } from 'lucide-react';
 import { MediaItem } from '@/types';
 
 interface MediaCardProps {
@@ -11,20 +14,25 @@ interface MediaCardProps {
   onPlay: (item: MediaItem) => void;
   onOpenModal: (item: MediaItem) => void;
   onRequest?: (item: MediaItem) => void;
+  rowId?: string;
   rankNumber?: number; // For Top 10 rows!
   isFirst?: boolean;
   isLast?: boolean;
 }
 
-export const MediaCard: React.FC<MediaCardProps> = ({
+export const MediaCard = React.memo<MediaCardProps>(({
   item,
-  onPlay,
-  onOpenModal,
+  onPlay: playAction,
+  onOpenModal: openAction,
+  rowId,
   onRequest,
   rankNumber,
   isFirst = false,
   isLast = false,
 }) => {
+  const [presentation, setPresentation] = useState<Presentation | null>(null);
+  const onPlay = (target: MediaItem) => { trackRecommendation(item, 'attempt', rowId, rankNumber ? presentation?.posterArtwork : presentation?.backdropArtwork); playAction(target); };
+  const onOpenModal = (target: MediaItem) => { trackRecommendation(item, 'detail', rowId, rankNumber ? presentation?.posterArtwork : presentation?.backdropArtwork); openAction(target); };
   const [isHovered, setIsHovered] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
@@ -33,6 +41,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   const [alignment, setAlignment] = useState<'left' | 'center' | 'right'>(
     isFirst ? 'left' : isLast ? 'right' : 'center'
   );
+  const [verticalOffset, setVerticalOffset] = useState<number>();
   const [horizontalOffset, setHorizontalOffset] = useState<number | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -46,11 +55,42 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   const isAvailable = item.status === 'available' || item.source === 'native' || item.source === 'demo';
   const isRequested = item.status === 'requested' || item.status === 'processing';
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined, active = true, recorded = false;
+    const element = cardRef.current;
+    if (!element) return;
+    const stop = observeVisible(element, shown => {
+      if (timer) clearTimeout(timer);
+      if (!shown || document.visibilityState === 'hidden' || recorded) return;
+      timer = setTimeout(() => {
+        if (!active) return;
+        recorded = true;
+        trackRecommendation(item, 'impression', rowId);
+        // Artwork is optional and batched; decode before replacing existing, already usable artwork.
+        void requestPresentation(item).then(async selected => {
+          if (!selected || !active) return;
+          const src = cardArtwork(rankNumber ? selected.posterUrl : selected.backdropUrl);
+          if (!src) return;
+          const picture = new Image(); picture.src = src;
+          try { await picture.decode(); if (active) {
+            setPresentation(selected);
+            trackRecommendation(item, 'impression', rowId, rankNumber ? selected.posterArtwork : selected.backdropArtwork);
+          } } catch { /* Keep the original artwork. */ }
+        });
+      }, 1000);
+    });
+    return () => { active = false; if (timer) clearTimeout(timer); stop(); };
+  }, [item.id, rowId, rankNumber]);
+
   // Smooth hover intent delay & preview trigger
   const handleMouseEnter = () => {
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     // Dynamically calculate bounded positioning so hover card NEVER gets clipped by parent container edges
     if (cardRef.current) {
       const cardRect = cardRef.current.getBoundingClientRect();
+      // Keep rating/play controls below the fixed navigation and inside the viewport.
+      const popupTop = Math.max(72, Math.min(cardRect.top - 112, window.innerHeight - 440));
+      setVerticalOffset(popupTop - cardRect.top);
       const parentScroll = cardRef.current.closest('.overflow-x-auto') as HTMLElement | null;
       const containerRect = parentScroll
         ? parentScroll.getBoundingClientRect()
@@ -146,7 +186,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className="relative shrink-0 select-none group cursor-pointer"
+      className="media-card relative shrink-0 select-none group cursor-pointer"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -160,28 +200,34 @@ export const MediaCard: React.FC<MediaCardProps> = ({
 
           {/* Poster */}
           <div
+            role="button" tabIndex={0} aria-label={`Details for ${item.title}`}
+            onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenModal(item); } }}
             onClick={() => onOpenModal(item)}
             className="w-32 sm:w-36 md:w-44 aspect-[2/3] rounded overflow-hidden relative shadow-lg group-hover:scale-105 transition-transform duration-300 bg-neutral-900"
           >
             <img
-              src={item.posterUrl || item.backdropUrl}
+              src={cardArtwork(presentation?.posterUrl || item.posterUrl || item.backdropUrl)}
               alt={item.title}
               className="w-full h-full object-cover"
               loading="lazy"
+              decoding="async"
             />
           </div>
         </div>
       ) : (
         /* Standard 16:9 Backdrop Card */
         <div
+          role="button" tabIndex={0} aria-label={`Details for ${item.title}`}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenModal(item); } }}
           onClick={() => onOpenModal(item)}
           className="w-48 sm:w-56 md:w-64 aspect-video rounded overflow-hidden relative shadow-md bg-neutral-900 group-hover:scale-105 transition-transform duration-300"
         >
           <img
-            src={item.backdropUrl || item.posterUrl}
+            src={cardArtwork(presentation?.backdropUrl || item.backdropUrl || item.posterUrl)}
             alt={item.title}
             className="w-full h-full object-cover"
             loading="lazy"
+              decoding="async"
           />
 
           {/* Continue Watching Progress Bar */}
@@ -225,8 +271,8 @@ export const MediaCard: React.FC<MediaCardProps> = ({
                 </span>
               ) : (
                 <span className="bg-blue-600/90 text-white text-[10px] font-bold px-1.5 py-0.5 rounded shadow backdrop-blur-sm flex items-center space-x-1">
-                  <Download size={10} />
-                  <span>REQUEST</span>
+                  {tmdbIdFor(item) ? <Play size={10} /> : <Download size={10} />}
+                  <span>{item.playbackAvailability?.state === 'unavailable' && (!item.playbackAvailability.expiresAt || item.playbackAvailability.expiresAt > Date.now()) ? 'RETRY LATER' : tmdbIdFor(item) ? 'STREAM' : 'REQUEST'}</span>
                 </span>
               )}
             </div>
@@ -246,6 +292,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
         <div
           className="hidden md:block absolute -top-24 md:-top-28 z-50 w-72 md:w-80 bg-[#181818] rounded-md shadow-[0_22px_50px_rgba(0,0,0,0.98)] overflow-hidden border border-neutral-700/80 animate-fade-in pointer-events-auto"
           style={{
+            top: verticalOffset,
             left: horizontalOffset !== null
               ? `${horizontalOffset}px`
               : alignment === 'left'
@@ -260,12 +307,14 @@ export const MediaCard: React.FC<MediaCardProps> = ({
         >
           {/* Card Media Header with Live Video Preview */}
           <div
+            role="button" tabIndex={0} aria-label={`More details for ${item.title}`}
+            onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenModal(item); } }}
             onClick={() => onOpenModal(item)}
             className="relative aspect-video w-full bg-neutral-900 cursor-pointer overflow-hidden group/preview"
           >
             {/* Poster / Backdrop Image */}
             <img
-              src={item.backdropUrl || item.posterUrl}
+              src={cardArtwork(presentation?.backdropUrl || item.backdropUrl || item.posterUrl)}
               alt={item.title}
               className={`w-full h-full object-cover transition-opacity duration-300 ${
                 isPlayingPreview && !libraryPreview && trailerKey ? 'opacity-0' : 'opacity-100'
@@ -406,13 +455,6 @@ export const MediaCard: React.FC<MediaCardProps> = ({
                   {isFavorite ? <Check size={16} /> : <Plus size={16} />}
                 </button>
 
-                <button
-                  onClick={(e) => e.stopPropagation()}
-                  className="w-8 h-8 rounded-full border border-gray-400 hover:border-white text-gray-300 hover:text-white flex items-center justify-center transition-colors"
-                  title="Like"
-                >
-                  <ThumbsUp size={14} />
-                </button>
               </div>
 
               {/* Chevron to open full modal */}
@@ -448,10 +490,8 @@ export const MediaCard: React.FC<MediaCardProps> = ({
 
             {/* Badges & Meta */}
             <div className="flex items-center space-x-2 text-xs font-semibold">
-              <span className="text-emerald-400">{item.matchPercentage || 97}% Match</span>
-              <span className="border border-gray-400/50 px-1 py-0.2 rounded text-[10px] text-gray-300">
-                {item.rating || 'TV-MA'}
-              </span>
+              {item.communityRating ? <span className="text-emerald-400">{item.communityRating.toFixed(1)}/10</span> : null}
+              {item.rating && <span className="border border-gray-400/50 px-1 py-0.2 rounded text-[10px] text-gray-300">{item.rating}</span>}
               <span className="text-gray-400 text-[11px]">
                 {item.seasonsCount
                   ? `${item.seasonsCount} Season${item.seasonsCount > 1 ? 's' : ''}`
@@ -488,4 +528,4 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       )}
     </div>
   );
-};
+});

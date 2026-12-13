@@ -1,4 +1,6 @@
 'use client';
+import { observeVisible } from '@/lib/viewport';
+import { trackRecommendation } from '@/lib/recommendation-client';
 import { apiFetch } from '@/api/client';
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
@@ -14,11 +16,15 @@ interface HeroBannerProps {
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   items,
-  onPlay,
-  onOpenModal,
+  onPlay: playAction,
+  onOpenModal: detailsAction,
   onRequest,
 }) => {
-  // Randomly pick initial index on load
+  const onPlay = (item: MediaItem) => { trackRecommendation(item, 'attempt', 'hero'); playAction(item); };
+  const onOpenModal = (item: MediaItem) => { trackRecommendation(item, 'detail', 'hero'); detailsAction(item); };
+  const heroRef = useRef<HTMLDivElement>(null);
+  const [heroVisible, setHeroVisible] = useState(true);
+  // Start with the highest-ranked hero.
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
   const [inMyList, setInMyList] = useState(false);
@@ -27,14 +33,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const [heroTrailerKey, setHeroTrailerKey] = useState<string | null>(null);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
 
-  // Set random starting index on initial mount
+  useEffect(() => { setCurrentIndex(0); }, [items[0]?.id]);
   useEffect(() => {
-    if (items && items.length > 0) {
-      const randomIdx = Math.floor(Math.random() * items.length);
-      setCurrentIndex(randomIdx);
-    }
-  }, [items.length]);
-
+    if (!heroRef.current) return;
+    return observeVisible(heroRef.current, setHeroVisible);
+  }, []);
   const currentItem = items[currentIndex] || items[0];
   useEffect(() => {
     setInMyList(false);
@@ -44,16 +47,22 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     (currentItem?.progressPercent && currentItem.progressPercent > 0)
   );
 
+  useEffect(() => {
+    if (!currentItem || !heroVisible || document.visibilityState === 'hidden') return;
+    const timer = setTimeout(() => trackRecommendation(currentItem, 'impression', 'hero'), 1000);
+    return () => clearTimeout(timer);
+  }, [currentItem?.id, heroVisible]);
+
   // Auto-cycle through items every 9 seconds
   useEffect(() => {
-    if (!items || items.length <= 1 || isHovering) return;
+    if (!items || items.length <= 1 || isHovering || !heroVisible || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const interval = setInterval(() => {
       setCurrentIndex((prev) => (prev + 1) % items.length);
     }, 9000);
 
     return () => clearInterval(interval);
-  }, [items, isHovering]);
+  }, [items, isHovering, heroVisible]);
 
   const libraryPreview = currentItem?.videoStreamUrl?.startsWith('/api/preview-stream?')
     ? currentItem.videoStreamUrl : undefined;
@@ -62,7 +71,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   useEffect(() => {
     setShowVideo(false);
     setHeroTrailerKey(null);
-    if (!currentItem) return;
+    if (!currentItem || !heroVisible || !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -84,7 +94,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       } catch { /* keep the artwork */ }
     }, 1800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [currentItem, libraryPreview]);
+  }, [currentItem, libraryPreview, heroVisible]);
 
   const nextHero = useCallback(() => {
     if (!items || items.length === 0) return;
@@ -108,6 +118,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   return (
     <div
+      ref={heroRef}
       className="relative w-full h-[70vh] md:h-[85vh] lg:h-[90vh] select-none overflow-hidden group/hero"
       onMouseEnter={() => setIsHovering(true)}
       onMouseLeave={() => setIsHovering(false)}
@@ -192,11 +203,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
         {/* Metadata Row */}
         <div className="flex items-center space-x-3 text-sm font-semibold text-gray-200 pointer-events-auto">
-          <span className="text-emerald-400">{currentItem.matchPercentage || 98}% Match</span>
+          {currentItem.communityRating ? <span className="text-emerald-400">{currentItem.communityRating.toFixed(1)}/10</span> : null}
           {currentItem.year && <span>{currentItem.year}</span>}
-          <span className="border border-gray-400/60 px-1 py-0.2 text-xs rounded text-gray-300 font-normal">
-            {currentItem.rating || 'TV-MA'}
-          </span>
+          {currentItem.rating && <span className="border border-gray-400/60 px-1 py-0.2 text-xs rounded text-gray-300 font-normal">{currentItem.rating}</span>}
           {typeof currentItem.seasonsCount === 'number' && currentItem.seasonsCount > 0 && (
             <span>{currentItem.seasonsCount} Season{currentItem.seasonsCount > 1 ? 's' : ''}</span>
           )}

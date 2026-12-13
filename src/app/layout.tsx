@@ -1,3 +1,4 @@
+import Script from 'next/script';
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
@@ -162,9 +163,9 @@ export default function RootLayout({
             `,
           }}
         />
-        <script
+        <Script
           src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"
-          async
+          strategy="lazyOnload"
         />
       </head>
       <body

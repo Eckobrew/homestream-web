@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { MediaItem } from '@/types';
+import { observeNearby } from '@/lib/viewport';
 import { MediaCard } from './MediaCard';
 
 interface MediaRowProps {
   title: string;
+  rowId?: string;
   items: MediaItem[];
   isTop10?: boolean;
   onPlay: (item: MediaItem) => void;
@@ -14,14 +16,21 @@ interface MediaRowProps {
   onRequest?: (item: MediaItem) => void;
 }
 
-export const MediaRow: React.FC<MediaRowProps> = ({
+export const MediaRow = React.memo<MediaRowProps>(({
   title,
+  rowId,
   items,
   isTop10 = false,
   onPlay,
   onOpenModal,
   onRequest,
 }) => {
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const [isNearViewport, setIsNearViewport] = useState(false);
+  useEffect(() => {
+    if (!sectionRef.current) return;
+    return observeNearby(sectionRef.current, setIsNearViewport);
+  }, [Boolean(items?.length)]);
   const rowRef = useRef<HTMLDivElement>(null);
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(true);
@@ -45,7 +54,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
   if (!items || items.length === 0) return null;
 
   return (
-    <div className="relative group/row my-1 md:my-2 px-4 md:px-12 select-none hover:z-30 transition-all duration-300">
+    <div ref={sectionRef} className="media-row relative group/row my-1 md:my-2 px-4 md:px-12 select-none hover:z-30 transition-all duration-300">
       {/* Row Header */}
       <div className="flex items-center justify-between mb-1 relative z-20">
         <h2 className="text-lg md:text-xl font-bold text-white tracking-wide hover:text-red-500 cursor-pointer transition-colors">
@@ -54,7 +63,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
       </div>
 
       {/* Row Container with negative margin so rows maintain compact spacing */}
-      <div className="relative -my-24 md:-my-28 pointer-events-none">
+      <div className="media-row-container relative -my-24 md:-my-28 pointer-events-none">
         {/* Left Arrow Button */}
         {showLeftArrow && (
           <button
@@ -70,21 +79,15 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         <div
           ref={rowRef}
           onScroll={handleScroll}
-          className="flex items-center space-x-2 md:space-x-3 overflow-x-auto no-scrollbar scroll-smooth py-28 md:py-32 px-3 md:px-8 pointer-events-none"
+          className="media-row-track flex items-center space-x-2 md:space-x-3 overflow-x-auto no-scrollbar scroll-smooth py-28 md:py-32 px-3 md:px-8 pointer-events-none"
         >
-          {items.map((item, index) => (
-            <div key={`${item.id}-${index}`} className="shrink-0 pointer-events-auto">
-              <MediaCard
-                item={item}
-                rankNumber={isTop10 ? index + 1 : undefined}
-                isFirst={index === 0}
-                isLast={index === items.length - 1}
-                onPlay={onPlay}
-                onOpenModal={onOpenModal}
-                onRequest={onRequest}
-              />
-            </div>
-          ))}
+          {isNearViewport ? items.map((item, index) => (
+            <DeferredCard key={`${item.id}-${index}`} item={item} rowId={rowId || title}
+              rankNumber={isTop10 ? index + 1 : undefined} isFirst={index === 0} isLast={index === items.length - 1}
+              onPlay={onPlay} onOpenModal={onOpenModal} onRequest={onRequest} />
+          )) : items.map((item, index) => <div key={`${item.id}-${index}`} aria-hidden="true" className={isTop10
+            ? 'shrink-0 w-44 sm:w-48 md:w-60 h-48 sm:h-[216px] md:h-[264px] rounded bg-neutral-900'
+            : 'shrink-0 w-48 sm:w-56 md:w-64 aspect-video rounded bg-neutral-900'} />)}
           {/* End spacer so the last card has ample clearance for hover card expansion */}
           <div className="w-20 md:w-32 shrink-0 pointer-events-none" />
         </div>
@@ -102,4 +105,18 @@ export const MediaRow: React.FC<MediaRowProps> = ({
       </div>
     </div>
   );
-};
+});
+
+function DeferredCard(props: React.ComponentProps<typeof MediaCard>) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (!ref.current) return;
+    return observeNearby(ref.current, setNear);
+  }, []);
+  return <div ref={ref} className="shrink-0 pointer-events-auto">
+    {near ? <MediaCard {...props} /> : <div aria-hidden="true" className={props.rankNumber
+      ? 'w-44 sm:w-48 md:w-60 h-48 sm:h-[216px] md:h-[264px] rounded bg-neutral-900'
+      : 'w-48 sm:w-56 md:w-64 aspect-video rounded bg-neutral-900'} />}
+  </div>;
+}

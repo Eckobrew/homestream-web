@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test:contract": "node scripts/test-contract.mjs",
     "test:e2e": "playwright test",
-    "test:player": "node scripts/test-player.mjs"
+    "test:player": "node scripts/test-player.mjs && node scripts/test-media-delivery.mjs"
   },
   "dependencies": {
     "epubjs": "^0.3.93",

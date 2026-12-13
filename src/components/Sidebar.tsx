@@ -10,6 +10,7 @@ interface SidebarProps {
   activeLibrary: 'movies' | 'tv' | 'youtube' | 'music' | 'books' | null;
   onSelectLibrary: (lib: 'movies' | 'tv' | 'youtube' | 'music' | 'books' | null) => void;
   canManageIntegrations?: boolean;
+  youtubeEnabled?: boolean;
   isAdminActive?: boolean;
   onSelectAdmin?: () => void;
   appName?: string;
@@ -21,6 +22,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeLibrary,
   onSelectLibrary,
   canManageIntegrations = false,
+  youtubeEnabled = true,
   isAdminActive = false,
   onSelectAdmin,
   appName = 'HomeStream',
@@ -183,7 +185,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </p>
 
             <div className="space-y-1.5 pt-1">
-              {libraryItems.map((item) => {
+              {libraryItems.filter(item => item.id !== 'youtube' || youtubeEnabled).map((item) => {
                 const Icon = item.icon;
                 const isSelected = activeLibrary === item.id;
 

@@ -35,7 +35,7 @@ export function DiscoverHub({
         </p>
         <h1 className="text-3xl md:text-4xl font-bold">Discover</h1>
         <p className="text-neutral-400 mt-3">
-          Explore movies and TV shows. Request something new and track it in Requested.
+          Explore movies and TV shows. Stream titles directly, or request a download to keep in your library.
         </p>
         <div className="flex flex-wrap gap-2 mt-6" aria-label="Discover media filters">
           {[
@@ -61,6 +61,7 @@ export function DiscoverHub({
         {rows.map((s) => (
           <MediaRow
             key={s.id}
+            rowId={s.id}
             title={s.title}
             items={s.items}
             onPlay={onPlay}

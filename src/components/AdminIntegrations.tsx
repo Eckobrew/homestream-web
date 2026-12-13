@@ -5,6 +5,8 @@ import { apiFetch } from '@/api/client';
 import type { IntegrationSummary, IntegrationsResponse } from '@/types';
 import { AdminDownloadManager } from '@/components/AdminDownloadManager';
 import { NativeLibraryManager } from '@/components/NativeLibraryManager';
+import { RecommendationDiagnostics } from '@/components/RecommendationDiagnostics';
+import { NetflixImportCard } from '@/components/NetflixImportCard';
 import {
   ShieldCheck,
   Loader2,
@@ -22,7 +24,7 @@ import {
   Download,
 } from 'lucide-react';
 
-type AdminTab = 'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system';
+type AdminTab = 'modules' | 'media' | 'playback' | 'maintenance' | 'downloads' | 'system' | 'diagnostics';
 
 interface MediaOverviewStats {
   moviesCount: number;
@@ -71,6 +73,7 @@ function IntegrationCard({
   booksPath: string;
   musicPath: string;
 }) {
+  const [enabled, setEnabled] = useState(integration.enabled !== false);
   const [configured, setConfigured] = useState(integration.configured);
   const [url, setUrl] = useState(integration.url);
   const [secret, setSecret] = useState('');
@@ -97,6 +100,7 @@ function IntegrationCard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           integration: integration.id,
+          ...(integration.id === 'trakt' ? { enabled } : {}),
           action,
           url,
           secret,
@@ -120,7 +124,7 @@ function IntegrationCard({
           : 'Connection successful' + (data.version ? ' · ' + data.version : '')
       );
       if (action === 'save') {
-        setConfigured(Boolean(url && (integration.id === 'qbittorrent' || secret || credentialSet)));
+        setConfigured(integration.id === 'trakt' ? Boolean(enabled && (secret || credentialSet)) : Boolean(url && (integration.id === 'qbittorrent' || secret || credentialSet)));
         window.dispatchEvent(new Event('homestream-integrations-updated'));
         if (secret) setCredentialSet(true);
         setSecret('');
@@ -155,7 +159,7 @@ function IntegrationCard({
           {configured ? 'Configured' : 'Not connected'}
         </span>
       </div>
-      {(integration.id as string) !== 'tmdb' && (
+      {integration.id !== 'tmdb' && integration.id !== 'trakt' && (
         <label className="block text-sm text-neutral-300">
           {(integration.id as string) === 'spotify' ? 'Spotify Client ID' : 'Server URL'}
           <input
@@ -187,7 +191,7 @@ function IntegrationCard({
         </label>
       )}
       <label className="block text-sm text-neutral-300">
-        {integration.id === 'qbittorrent' ? 'Password' : 'API key'}
+        {integration.id === 'trakt' ? 'Client ID' : integration.id === 'qbittorrent' ? 'Password' : 'API key'}
         <input
           type="password"
           value={secret}
@@ -197,8 +201,12 @@ function IntegrationCard({
           className="mt-2 block w-full rounded-lg border border-neutral-700 bg-black/40 p-3 text-white"
         />
       </label>
+      {integration.id === 'trakt' && <>
+        <label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Use Trakt suggestions</label>
+        <p className="text-xs text-neutral-400">Adds related movies, shows and community trends. No account connection or history upload. HomeStream uses Trakt but is not endorsed or certified by Trakt.</p>
+      </>}
       <p className="text-xs text-neutral-500">
-        Saved credentials are never returned to the browser. Leave the credential blank to preserve it. Clear the URL to disconnect.
+        Saved credentials are never returned to the browser. Leave the credential blank to preserve it. Use the Trakt checkbox to disable suggestions; clear other server URLs to disconnect.
       </p>
       {(integration.id as string) === 'bookshelf' && (
         <label className="block text-sm text-neutral-300">
@@ -328,7 +336,7 @@ export function AdminIntegrations({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const sec = new URLSearchParams(window.location.search).get('section') as AdminTab | null;
-    if (sec && ['modules', 'libraries', 'playback', 'maintenance', 'downloads', 'system'].includes(sec)) {
+    if (sec && ['modules', 'libraries', 'playback', 'maintenance', 'downloads', 'system', 'diagnostics'].includes(sec)) {
       setTab(sec);
     }
   }, []);
@@ -348,6 +356,7 @@ export function AdminIntegrations({
   const [moduleSearch, setModuleSearch] = useState('');
   const [systemSubTab, setSystemSubTab] = useState<'all' | 'storage' | 'accounts' | 'sessions'>('all');
   const [commandStatus, setCommandStatus] = useState('');
+  const [featureBusy, setFeatureBusy] = useState(false);
   const [data, setData] = useState<IntegrationsResponse | null>(null);
   const [error, setError] = useState('');
   const [mediaStats, setMediaStats] = useState<MediaOverviewStats | null>(null);
@@ -359,6 +368,23 @@ export function AdminIntegrations({
   const [acctMsg, setAcctMsg] = useState('');
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [refreshingSystem, setRefreshingSystem] = useState(false);
+
+  async function setYouTubeEnabled(enabled: boolean) {
+    const previous = data?.features?.youtubeEnabled !== false;
+    setFeatureBusy(true);
+    setData(current => current ? { ...current, features: { youtubeEnabled: enabled } } : current);
+    setCommandStatus('Saving YouTube setting…');
+    try {
+      const response = await apiFetch('/api/integrations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ integration: 'youtube', action: 'save', enabled }) });
+      if (!response.ok) throw Error('Unable to save YouTube setting');
+      setData(previous => previous ? { ...previous, features: { youtubeEnabled: enabled } } : previous);
+      setCommandStatus('YouTube setting saved.');
+      window.dispatchEvent(new Event('homestream-integrations-updated'));
+    } catch (error) {
+      setData(current => current ? { ...current, features: { youtubeEnabled: previous } } : current);
+      setCommandStatus(error instanceof Error ? error.message : 'Unable to save YouTube setting');
+    } finally { setFeatureBusy(false); }
+  }
 
   const loadIntegrations = useCallback(async (signal?: AbortSignal) => {
     const r = await apiFetch('/api/integrations', { signal });
@@ -451,6 +477,7 @@ export function AdminIntegrations({
 
   const CATEGORY_MAP: Record<string, 'media' | 'requests' | 'music_books' | 'downloaders'> = {
     tmdb: 'media',
+    trakt: 'media',
     radarr: 'requests',
     sonarr: 'requests',
     slskd: 'music_books',
@@ -550,6 +577,7 @@ export function AdminIntegrations({
             <Download size={16} />
             <span>Downloads</span>
           </button>
+          <button onClick={() => setTab('diagnostics')} className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition ${tab === 'diagnostics' ? 'bg-red-600 text-white' : 'text-neutral-400 hover:text-white'}`}><Activity size={16}/><span>Diagnostics</span></button>
           <button
             onClick={() => setTab('system')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition ${
@@ -562,6 +590,7 @@ export function AdminIntegrations({
         </div>
       </div>
 
+      {tab === 'diagnostics' && <RecommendationDiagnostics />}
       {error && (
         <p role="alert" className="text-red-300 mb-6">
           {error}
@@ -631,6 +660,11 @@ export function AdminIntegrations({
             </div>
           </div>
 
+          <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5">
+            <label className="flex items-center gap-3 font-semibold"><input type="checkbox" disabled={featureBusy} checked={data.features?.youtubeEnabled !== false} onChange={event => void setYouTubeEnabled(event.target.checked)} />YouTube section</label>
+            <p className="mt-2 text-sm text-neutral-400">Show YouTube in navigation and allow browsing, subscriptions and downloads. Applies to every profile. Movie and show trailers remain available.</p>
+            {commandStatus && <p role="status" className="mt-2 text-sm">{commandStatus}</p>}
+          </div>
           <div className="grid md:grid-cols-2 gap-5">
             {filteredIntegrations.map((i) => (
               <IntegrationCard
@@ -693,7 +727,10 @@ export function AdminIntegrations({
       )}
 
       {tab === 'playback' && (
-        <NativeLibraryManager section="playback" />
+        <div className="space-y-6">
+          <NetflixImportCard />
+          <NativeLibraryManager section="playback" />
+        </div>
       )}
 
       {tab === 'maintenance' && (

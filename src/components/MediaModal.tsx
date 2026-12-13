@@ -1,7 +1,7 @@
 'use client';
 import { apiFetch } from '@/api/client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useId } from 'react';
 
 function formatFutureReleaseLabel(releaseDate?: string): string | null {
   if (!releaseDate) return null;
@@ -21,7 +21,6 @@ import {
   Plus,
   Check,
   Download,
-  ThumbsUp,
   Clock,
   Film,
   CheckCircle2,
@@ -43,6 +42,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   onPlay,
   onRequest,
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const closeRef = useRef(onClose); closeRef.current = onClose;
   const [selectedSeasonIndex, setSelectedSeasonIndex] = useState(0);
   const [isFavorite, setIsFavorite] = useState(false);
   const [details, setDetails] = useState<MediaItem | null>(item);
@@ -64,25 +66,30 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     setTrailerKey(item?.trailerKey || null);
     if (!item) return;
 
+    const controller = new AbortController();
+    setRecommendations([]);
     // 0. Sync My List, Collections, and Series Prefs
-    apiFetch('/api/watchlist')
+    apiFetch('/api/watchlist', { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (Array.isArray(data?.items)) {
           setIsFavorite(data.items.some((w: { itemId: string }) => w.itemId === item.id));
         }
       })
       .catch(() => {});
-    apiFetch('/api/collections')
+    apiFetch('/api/collections', { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (Array.isArray(data?.collections)) setCollections(data.collections);
       })
       .catch(() => {});
     if (item.type === 'Series') {
-      apiFetch(`/api/profile-prefs?seriesId=${encodeURIComponent(item.id)}`)
+      apiFetch(`/api/profile-prefs?seriesId=${encodeURIComponent(item.id)}`, { signal: controller.signal })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
+        if (controller.signal.aborted) return;
           if (data?.seriesOverride) setSeriesOverride(data.seriesOverride);
           else setSeriesOverride({});
         })
@@ -93,9 +100,10 @@ export const MediaModal: React.FC<MediaModalProps> = ({
 
     // 1. Fetch full details & seasons
     const type = item.type === 'Series' ? 'tv' : 'movie';
-    apiFetch(`/api/media/${item.id}?type=${type}`)
+    apiFetch(`/api/media/${item.id}?type=${type}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data?.item) {
           setDetails(data.item);
           if (data.item.trailerKey) {
@@ -103,13 +111,14 @@ export const MediaModal: React.FC<MediaModalProps> = ({
           }
         }
       })
-      .catch((err) => console.error('Failed to load item details:', err));
+      .catch(() => {});
 
     // 2. Fetch trailer for movie or series
     const tmdb = item.tmdbId || (item.id.startsWith('tmdb-') ? Number(item.id.replace(/^tmdb-(?:movie-|tv-)?/, '')) : undefined);
-    apiFetch(`/api/trailer?tmdbId=${tmdb || ''}&type=${type}&itemId=${item.id}`)
+    apiFetch(`/api/trailer?tmdbId=${tmdb || ''}&type=${type}&itemId=${item.id}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data?.trailer?.key) {
           setTrailerKey(data.trailer.key);
         }
@@ -117,15 +126,42 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       .catch(() => {});
 
     // 3. Fetch recommended movies / titles based on this particular film
-    apiFetch(`/api/media/${item.id}/recommendations?type=${type}&tmdbId=${tmdb || ''}`)
+    apiFetch(`/api/media/${item.id}/recommendations?type=${type}&tmdbId=${tmdb || ''}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data?.recommendations && Array.isArray(data.recommendations)) {
           setRecommendations(data.recommendations);
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [item]);
+
+  useEffect(() => {
+    if (!item) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previous; };
+  }, [Boolean(item)]);
+
+  useEffect(() => {
+    if (!item) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = modalRef.current;
+    dialog?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeRef.current(); return; }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input,select,textarea,[tabindex="0"]')].filter(element => element.getClientRects().length);
+      const first = focusable[0], last = focusable.at(-1);
+      if (!dialog.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
+      else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener('keydown', keydown);
+    return () => { document.removeEventListener('keydown', keydown); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
+  }, [Boolean(item)]);
 
   const currentItem = details || item;
   const seasons: Season[] = currentItem?.seasons || [];
@@ -219,6 +255,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
 
   return (
     <div
+      ref={modalRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
       className="fixed inset-0 z-50 overflow-y-auto bg-black/70 backdrop-blur-sm flex justify-center p-0 md:p-6 sm:items-center"
       onClick={onClose}
     >
@@ -272,7 +309,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
 
           {/* Action Row on Top of Hero */}
           <div className="absolute bottom-4 left-4 sm:bottom-6 sm:left-6 md:left-10 z-30 space-y-2.5 sm:space-y-3 pointer-events-auto max-w-[92%] sm:max-w-none">
-            <h1 className="text-xl sm:text-3xl md:text-4xl font-black text-white drop-shadow-md leading-tight">
+            <h1 id={titleId} className="text-xl sm:text-3xl md:text-4xl font-black text-white drop-shadow-md leading-tight">
               {currentItem.title}
             </h1>
 
@@ -592,12 +629,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 </select>
               )}
 
-              <button
-                className="w-10 h-10 rounded-full border-2 border-gray-400 hover:border-white text-white flex items-center justify-center transition-colors"
-                title="Like"
-              >
-                <ThumbsUp size={16} />
-              </button>
             </div>
           </div>
         </div>
@@ -608,11 +639,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
             {/* Left Column: Metadata & Overview */}
             <div className="md:col-span-2 space-y-4">
               <div className="flex flex-wrap items-center gap-3 text-sm font-semibold text-gray-300">
-                <span className="text-emerald-400 font-bold">{currentItem.matchPercentage || 98}% Match</span>
+                {currentItem.communityRating ? <span className="text-emerald-400">{currentItem.communityRating.toFixed(1)}/10</span> : null}
                 {currentItem.year && <span>{currentItem.year}</span>}
-                <span className="border border-neutral-600 px-1.5 py-0.5 text-xs rounded text-gray-300">
-                  {currentItem.rating || 'TV-MA'}
-                </span>
+                {currentItem.rating && <span className="border border-neutral-600 px-1.5 py-0.5 text-xs rounded text-gray-300">{currentItem.rating}</span>}
                 {typeof currentItem.seasonsCount === 'number' && currentItem.seasonsCount > 0 ? (
                   <span>{currentItem.seasonsCount} Season{currentItem.seasonsCount > 1 ? 's' : ''}</span>
                 ) : null}
@@ -1014,10 +1043,8 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                       <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
                         <div className="space-y-1">
                           <div className="flex items-center space-x-2 text-[11px] font-semibold">
-                            <span className="text-emerald-400">{rec.matchPercentage || 94}% Match</span>
-                            <span className="border border-neutral-700 px-1 py-0.2 rounded text-[10px] text-neutral-300">
-                              {rec.rating || 'PG-13'}
-                            </span>
+                            {rec.communityRating ? <span className="text-emerald-400">{rec.communityRating.toFixed(1)}/10</span> : null}
+                            {rec.rating && <span className="border border-neutral-700 px-1 py-0.2 rounded text-[10px] text-neutral-300">{rec.rating}</span>}
                             {rec.year && <span className="text-neutral-400">{rec.year}</span>}
                           </div>
                           <p className="text-[11px] text-neutral-400 line-clamp-2 leading-relaxed">

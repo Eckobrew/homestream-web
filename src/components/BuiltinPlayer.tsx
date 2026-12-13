@@ -1,11 +1,13 @@
 'use client';
+import { createClientId } from '@/lib/client-id';
+import { trackRecommendation } from '@/lib/recommendation-client';
 import { browserDecoderParameters } from '@/lib/playback-capabilities';
 import { apiFetch } from '@/api/client';
 
 import { usePlaybackFallback } from '@/player/usePlaybackFallback';
 import { useMediaDelivery } from '@/player/useMediaDelivery';
 import { useCastSession } from '@/player/useCastSession';
-import { controlCastBridge, fetchCastBridgeDevices, loadCastBridgeMedia } from '@/player/castBridge';
+import { controlCastBridge, fetchCastBridgeDevices, fetchCastBridgeStatus, loadCastBridgeMedia } from '@/player/castBridge';
 import { useSubtitles } from '@/player/useSubtitles';
 import { useProgress } from '@/player/useProgress';
 import { useMediaSession } from '@/player/useMediaSession';
@@ -163,6 +165,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   // Chromecast / Remote Playback state
   const [isCastAvailable, setIsCastAvailable] = useState(false);
   const [isCasting, setIsCasting] = useState(false);
+  const [bridgeDeviceId, setBridgeDeviceId] = useState('');
   const [isCastConnecting, setIsCastConnecting] = useState(false);
   const [castDeviceName, setCastDeviceName] = useState<string>('');
 
@@ -193,9 +196,20 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   const torrentTmdb = isTorrentStream ? tmdbIdFor(item) : undefined;
   const torrentProgressId = torrentTmdb ? item.type === 'Movie' ? `tmdb-movie-${torrentTmdb}`
     : `tmdb-ep-${torrentTmdb}-${activeEpisode?.seasonNumber || item.seasonNumber || 1}-${activeEpisode?.episodeNumber || item.episodeNumber || 1}` : undefined;
+  const learningSessionId = useMemo(() => createClientId(), [torrentProgressId, activePlayableId, item.id]);
   const reportProgress = useProgress(torrentProgressId || activePlayableId || item.playableEpisodeId || (item.type !== 'Series' ? item.id : undefined), videoRef, isPlaying && !isLoadingStream,
-    () => isCasting ? currentTimeRef.current : torrentStartSeconds + (videoRef.current?.currentTime || 0));
+    () => isCasting ? currentTimeRef.current : torrentStartSeconds + (videoRef.current?.currentTime || 0), { sessionId: learningSessionId, recommendation: item.recommendation });
   const state = playbackState({ stopped, error: streamError, loading: isLoadingStream || isLoadingEpisode, buffering: isMidStreamBuffering, playing: isPlaying });
+
+  const measuredPlayback = useRef({ key: '', played: false, failed: false });
+  useEffect(() => {
+    const key = torrentProgressId || activePlayableId || item.id;
+    if (measuredPlayback.current.key !== key) measuredPlayback.current = { key, played: false, failed: false };
+    if (streamError && !measuredPlayback.current.failed) {
+      measuredPlayback.current.failed = true;
+      trackRecommendation(item, 'failure', undefined, undefined, learningSessionId, torrentProgressId || activePlayableId || item.id);
+    }
+  }, [streamError, torrentProgressId, activePlayableId, item.id]);
 
   const isLibraryItem = Boolean(item.source === 'native' || String(item.id || '').startsWith('nat-'));
 
@@ -374,18 +388,27 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
           }
         }
       }
-      setActiveCueLines(lines);
+      setActiveCueLines(previous => previous.length === lines.length && previous.every((line, index) => line === lines[index]) ? previous : lines);
     };
     const textTracks = video.textTracks;
-    const onAdd = () => syncCues();
-    textTracks.addEventListener('change', syncCues);
-    textTracks.addEventListener('addtrack', onAdd);
-    const interval = window.setInterval(syncCues, 250);
-    syncCues();
+    const observed = new Set<TextTrack>();
+    const bindTracks = () => {
+      for (let i = 0; i < textTracks.length; i++) {
+        const track = textTracks[i];
+        if (!observed.has(track)) {
+          observed.add(track);
+          track.addEventListener('cuechange', syncCues);
+        }
+      }
+      syncCues();
+    };
+    textTracks.addEventListener('change', bindTracks);
+    textTracks.addEventListener('addtrack', bindTracks);
+    bindTracks();
     return () => {
-      textTracks.removeEventListener('change', syncCues);
-      textTracks.removeEventListener('addtrack', onAdd);
-      window.clearInterval(interval);
+      textTracks.removeEventListener('change', bindTracks);
+      textTracks.removeEventListener('addtrack', bindTracks);
+      observed.forEach(track => track.removeEventListener('cuechange', syncCues));
     };
   }, [selectedSubtitleId, subtitles, streamUrl]);
 
@@ -548,7 +571,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     if (video && (video as any).remote?.state === 'connected') {
       (video as any).remote.prompt().catch(() => {});
     }
-    void controlCastBridge('stop').catch(() => {});
+    if (bridgeDeviceId) void controlCastBridge('stop').catch(() => {});
+    setBridgeDeviceId('');
     setIsCasting(false);
     setIsCastConnecting(false);
     setCastDeviceName('');
@@ -560,7 +584,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         videoRef.current.play().catch(console.error);
       }
     }
-  }, [cancelCastLoad, currentTime, isPlaying]);
+  }, [cancelCastLoad, currentTime, isPlaying, bridgeDeviceId]);
 
   // Cast button click handler supporting both Google Cast SDK and RemotePlayback API
   const handleCastClick = useCallback(async (e?: React.MouseEvent) => {
@@ -573,105 +597,167 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
     setIsCastConnecting(true);
 
-    // 1. Guard against insecure HTTP contexts where Chrome explicitly blocks casting
-    if (
-      typeof window !== 'undefined' &&
-      !window.isSecureContext &&
-      window.location.protocol === 'http:' &&
-      window.location.hostname !== 'localhost' &&
-      window.location.hostname !== '127.0.0.1'
-    ) {
-      setIsCastConnecting(false);
-      const httpsUrl = `https://${window.location.host}${window.location.pathname}${window.location.search}`;
-      const confirmed = window.confirm(
-        'Chromecast casting is disabled by Google Chrome on unencrypted HTTP.\n\nWould you like to switch to HTTPS on this server now?'
-      );
-      if (confirmed) {
-        window.location.href = httpsUrl;
-      }
-      return;
-    }
-
-    // 2. Google Cast Framework (Chrome macOS, Windows, Linux, Android)
-    if (typeof window !== 'undefined' && (window as any).cast?.framework) {
-      try {
-        const castContext = (window as any).cast.framework.CastContext.getInstance();
-        try {
-          castContext.setOptions({
-            receiverApplicationId: castReceiverId(),
-            autoJoinPolicy: (window as any).chrome?.cast?.AutoJoinPolicy?.ORIGIN_SCOPED,
+    try {
+      const iosBrowser = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (iosBrowser || !(window as any).cast?.framework || !window.isSecureContext) {
+        // LAN Chromecast Bridge (iOS Safari / iOS PWA / non-Chrome browsers on home Wi-Fi)
+        const bridgeDevices = await fetchCastBridgeDevices();
+        if (bridgeDevices.length > 0 && streamUrl) {
+          const target =
+            bridgeDevices.length === 1
+              ? bridgeDevices[0]
+              : (() => {
+                  const list = bridgeDevices.map((d, i) => `${i + 1}. ${d.name}`).join('\n');
+                  const choice = window.prompt(`Cast to Chromecast:\n${list}\n\nEnter number:`, '1');
+                  const idx = choice ? Number(choice) - 1 : -1;
+                  return idx >= 0 && idx < bridgeDevices.length ? bridgeDevices[idx] : null;
+                })();
+          if (!target) {
+            setIsCastConnecting(false);
+            return;
+          }
+          const torrentTarget = isTorrentStream ? torrentStreamUrl(item, activeEpisode) : undefined;
+          const tmdb = torrentTarget ? new URL(torrentTarget, window.location.origin).searchParams.get('tmdbId') : undefined;
+          const targetId = tmdb ? `tmdb-${item.type === 'Movie' ? 'movie' : 'tv'}-${tmdb}`
+            : activePlayableId || activeEpisode?.id || item.playableEpisodeId || item.id;
+          const params = new URLSearchParams({ itemId: targetId, receiver: 'cast', audioCodecs: 'aac,mp3' });
+          if (selectedVersionId) params.set('versionId', selectedVersionId);
+          if (selectedAudioIndex !== undefined) params.set('audioIndex', String(selectedAudioIndex));
+          if (activeEpisode?.seasonNumber) params.set('season', String(activeEpisode.seasonNumber));
+          if (activeEpisode?.episodeNumber) params.set('episode', String(activeEpisode.episodeNumber));
+          params.set('type', activeEpisode || item.type !== 'Movie' ? 'tv' : 'movie');
+          params.set('title', item.title);
+          const response = await apiFetch(`/api/playback?${params}`);
+          if (!response.ok) throw new Error('Could not prepare a Chromecast-compatible stream');
+          const playback = await response.json();
+          if (!playback.streamUrl) throw new Error('No Chromecast stream available');
+          const absUrl = new URL(playback.streamUrl, window.location.origin).href;
+          const artUrl = item.posterUrl ? new URL(item.posterUrl, window.location.origin).href : undefined;
+          const status = await loadCastBridgeMedia({
+            deviceId: target.id,
+            contentUrl: absUrl,
+            contentType: playback.contentType || (absUrl.includes('.m3u8') ? 'application/x-mpegURL' : 'video/mp4'),
+            title: item.title,
+            artworkUrl: artUrl,
+            currentTime: currentTimeRef.current || 0,
           });
-        } catch (initErr) {
-          // Already initialized
-        }
-        await castContext.requestSession();
-        return;
-      } catch (err: any) {
-        if (err?.errorCode === 'cancel' || err?.message?.includes('cancel')) {
           setIsCastConnecting(false);
-          return;
+          if (status?.connected) {
+            videoRef.current?.pause();
+            setBridgeDeviceId(target.id);
+            setIsPlaying(status.playerState !== 'PAUSED');
+            setIsCasting(true);
+            setCastDeviceName(target.name);
+            return;
+          }
         }
-        console.warn('Google Cast requestSession fallback:', err);
       }
-    }
 
-    // 3. HTMLMediaElement Remote Playback API (Android Chrome / Samsung Internet)
-    const video = videoRef.current;
-    if (video && 'remote' in video && (video as any).remote?.prompt) {
-      try {
-        await (video as any).remote.prompt();
-        return;
-      } catch (err: any) {
+      // 1. Guard against insecure HTTP contexts where Chrome explicitly blocks casting
+      if (
+        typeof window !== 'undefined' &&
+        !window.isSecureContext &&
+        window.location.protocol === 'http:' &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1'
+      ) {
         setIsCastConnecting(false);
-        if (err?.name === 'AbortError' || err?.name === 'NotAllowedError') {
-          return;
+        const httpsUrl = `https://${window.location.host}${window.location.pathname}${window.location.search}`;
+        const confirmed = window.confirm(
+          'Chromecast casting is disabled by Google Chrome on unencrypted HTTP.\n\nWould you like to switch to HTTPS on this server now?'
+        );
+        if (confirmed) {
+          window.location.href = httpsUrl;
         }
-        console.warn('RemotePlayback prompt fallback:', err);
-      }
-    }
-
-    // 4. LAN Chromecast Bridge (iOS Safari / iOS PWA / non-Chrome browsers on home Wi-Fi)
-    const bridgeDevices = await fetchCastBridgeDevices();
-    if (bridgeDevices.length > 0 && streamUrl) {
-      const target =
-        bridgeDevices.length === 1
-          ? bridgeDevices[0]
-          : (() => {
-              const list = bridgeDevices.map((d, i) => `${i + 1}. ${d.name}`).join('\n');
-              const choice = window.prompt(`Cast to Chromecast:\n${list}\n\nEnter number:`, '1');
-              const idx = choice ? Number(choice) - 1 : -1;
-              return idx >= 0 && idx < bridgeDevices.length ? bridgeDevices[idx] : null;
-            })();
-      if (!target) {
-        setIsCastConnecting(false);
         return;
       }
-      const absUrl = new URL(streamUrl, window.location.origin).href;
-      const artUrl = item.posterUrl ? new URL(item.posterUrl, window.location.origin).href : undefined;
-      const status = await loadCastBridgeMedia({
-        deviceId: target.id,
-        contentUrl: absUrl,
-        contentType: streamUrl.includes('.m3u8') ? 'application/x-mpegURL' : 'video/mp4',
-        title: item.title,
-        artworkUrl: artUrl,
-        currentTime: videoRef.current?.currentTime || currentTime || 0,
-      });
+
+      // 2. Google Cast Framework (Chrome macOS, Windows, Linux, Android)
+      if (typeof window !== 'undefined' && (window as any).cast?.framework) {
+        try {
+          const castContext = (window as any).cast.framework.CastContext.getInstance();
+          try {
+            castContext.setOptions({
+              receiverApplicationId: castReceiverId(),
+              autoJoinPolicy: (window as any).chrome?.cast?.AutoJoinPolicy?.ORIGIN_SCOPED,
+            });
+          } catch (initErr) {
+            // Already initialized
+          }
+          await castContext.requestSession();
+          return;
+        } catch (err: any) {
+          if (err?.errorCode === 'cancel' || err?.message?.includes('cancel')) {
+            setIsCastConnecting(false);
+            return;
+          }
+          console.warn('Google Cast requestSession fallback:', err);
+        }
+      }
+
+      // 3. HTMLMediaElement Remote Playback API (Android Chrome / Samsung Internet)
+      const video = videoRef.current;
+      if (video && 'remote' in video && (video as any).remote?.prompt) {
+        try {
+          await (video as any).remote.prompt();
+          return;
+        } catch (err: any) {
+          setIsCastConnecting(false);
+          if (err?.name === 'AbortError' || err?.name === 'NotAllowedError') {
+            return;
+          }
+          console.warn('RemotePlayback prompt fallback:', err);
+        }
+      }
+
+
       setIsCastConnecting(false);
-      if (status?.connected) {
-        videoRef.current?.pause();
-        setIsCasting(true);
-        setCastDeviceName(target.name);
-        return;
-      }
+      alert(
+        'To cast to Chromecast or Google TV:\n• Open HomeStream using your server’s HTTPS address\n• Ensure your phone/Mac is on the same Wi-Fi as your Chromecast.\n• On iOS PWA, set CAST_BRIDGE_DEVICES in your backend .env.'
+      );
+    } catch (error) {
+      setIsCastConnecting(false);
+      alert(error instanceof Error ? error.message : 'Chromecast connection failed');
     }
-
-    setIsCastConnecting(false);
-    alert(
-      'To cast to Chromecast or Google TV:\n• Open HomeStream using your server’s HTTPS address\n• Ensure your phone/Mac is on the same Wi-Fi as your Chromecast.\n• On iOS PWA, set CAST_BRIDGE_DEVICES in your backend .env.'
-    );
-  }, [isCasting, handleDisconnectCast, streamUrl, item.posterUrl, item.title, currentTime]);
+  }, [isCasting, handleDisconnectCast, streamUrl, item, activeEpisode, activePlayableId, selectedVersionId, selectedAudioIndex, isTorrentStream]);
 
   useCastSession({videoRef, loadCastMedia: castLoadRef, cancelCastLoad, inspectCastStartup, syncCastVolume, setIsCastConnecting, setIsCasting, setIsCastAvailable, setCastDeviceName, lastCastedUrlRef, lastCastedKeyRef, isCasting, isScrubbing, setCurrentTime, castCompatibilityRef, castLoadRef, castFinishedItem, autoplayEpisodes, nextEpisodeHandler, setIsPlaying});
+
+  useEffect(() => {
+    if (!bridgeDeviceId) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const status = await fetchCastBridgeStatus();
+        if (disposed || !status) return;
+        if (!status.connected) {
+          setBridgeDeviceId('');
+          setIsCasting(false);
+          setCastDeviceName('');
+          return;
+        }
+        if (!isScrubbing && typeof status.currentTime === 'number') setCurrentTime(status.currentTime);
+        if (status.playerState === 'PLAYING') setIsPlaying(true);
+        if (status.playerState === 'PAUSED') setIsPlaying(false);
+      } catch { /* Retry transient network failures. */ }
+      finally { if (!disposed) timer = setTimeout(poll, 1000); }
+    };
+    void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [bridgeDeviceId, isScrubbing]);
+
+  const bridgeControl = (action: Parameters<typeof controlCastBridge>[0], value?: number | boolean) => {
+    void controlCastBridge(action, value).then(status => {
+      if (!status?.connected) return;
+      if (typeof status.currentTime === 'number') setCurrentTime(status.currentTime);
+      if (status.playerState === 'PLAYING') setIsPlaying(true);
+      if (status.playerState === 'PAUSED') setIsPlaying(false);
+      if (typeof status.volume === 'number') setVolume(status.volume);
+      if (typeof status.muted === 'boolean') setIsMuted(status.muted);
+    }).catch(error => alert(error instanceof Error ? error.message : 'Cast control failed'));
+  };
 
   // Auto-reload on Chromecast ONLY when media/episode actually changes while casting
   useEffect(() => {
@@ -980,9 +1066,10 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   };
 
   const handleTimeUpdate = () => {
+    if (isCasting) return;
     if (videoRef.current && !isScrubbing) {
       const cur = torrentStartSeconds + videoRef.current.currentTime;
-      setCurrentTime(cur);
+      setCurrentTime(previous => Math.floor(previous) === Math.floor(cur) ? previous : cur);
 
       // Always anchor duration to true whole movie length (knownDurationSeconds)
       setDuration((prev) => {
@@ -1050,6 +1137,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     : 0;
 
   const togglePlay = () => {
+    if (bridgeDeviceId) { bridgeControl(isPlaying ? 'pause' : 'play'); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const session = (window as any).cast.framework.CastContext.getInstance().getCurrentSession();
@@ -1091,6 +1179,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   const seek = (seconds: number) => {
     const targetDuration = duration > 0 ? duration : (knownDurationSeconds || videoRef.current?.duration || 100);
     const newTime = Math.max(0, Math.min(currentTime + seconds, targetDuration));
+    if (bridgeDeviceId) { bridgeControl('seek', newTime); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const session = (window as any).cast.framework.CastContext.getInstance().getCurrentSession();
@@ -1205,6 +1294,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
   const handleScrubEnd = () => {
     setIsScrubbing(false);
+    if (bridgeDeviceId) { bridgeControl('seek', currentTime); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const session = (window as any).cast.framework.CastContext.getInstance().getCurrentSession();
@@ -1227,6 +1317,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newVol = Number(e.target.value);
+    if (bridgeDeviceId) { bridgeControl('volume', newVol); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const castContext = (window as any).cast.framework.CastContext.getInstance();
@@ -1244,6 +1335,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
   const toggleMute = () => {
     const nextMuted = !isMuted;
+    if (bridgeDeviceId) { bridgeControl('mute', nextMuted); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const castContext = (window as any).cast.framework.CastContext.getInstance();
@@ -1267,6 +1359,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   };
 
   const handleRestart = () => {
+    if (bridgeDeviceId) { bridgeControl('seek', 0); bridgeControl('play'); return; }
     if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
       try {
         const session = (window as any).cast.framework.CastContext.getInstance().getCurrentSession();
@@ -1473,8 +1566,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
           onWaiting={() => setIsMidStreamBuffering(true)}
           onStalled={() => setIsMidStreamBuffering(true)}
           onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onPlaying={() => { setIsPlaying(true); setIsLoadingStream(false); setIsMidStreamBuffering(false); }}
+          onPause={() => { if (!isCasting) setIsPlaying(false); }}
+          onPlaying={() => { if (!measuredPlayback.current.played) { measuredPlayback.current.played = true; trackRecommendation(item, 'play', undefined, undefined, learningSessionId, torrentProgressId || activePlayableId || item.id); } reportProgress(false); setIsPlaying(true); setIsLoadingStream(false); setIsMidStreamBuffering(false); }}
           onCanPlay={() => setIsMidStreamBuffering(false)}
           onLoadedMetadata={handleLoadedMetadata}
           onError={handlePlaybackError}

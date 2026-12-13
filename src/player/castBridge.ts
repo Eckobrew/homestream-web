@@ -42,7 +42,10 @@ export async function loadCastBridgeMedia(opts: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(opts),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Chromecast bridge request failed');
+  }
   const data = (await res.json()) as { status?: BridgeCastStatus };
   return data.status ?? null;
 }
@@ -57,7 +60,17 @@ export async function controlCastBridge(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, value }),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Chromecast bridge request failed');
+  }
   const data = (await res.json()) as { status?: BridgeCastStatus };
+  return data.status ?? null;
+}
+
+export async function fetchCastBridgeStatus(): Promise<BridgeCastStatus | null> {
+  const res = await fetch('/api/cast-bridge/status', { credentials: 'include', cache: 'no-store' });
+  if (!res.ok) return null;
+  const data = await res.json();
   return data.status ?? null;
 }
