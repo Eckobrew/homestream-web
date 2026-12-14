@@ -1891,7 +1891,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "jsonl"
+                "jsonl",
+                "ranking-report"
               ]
             }
           },
@@ -54789,7 +54790,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "jsonl"
+                "jsonl",
+                "ranking-report"
               ]
             }
           },

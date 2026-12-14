@@ -4110,7 +4110,7 @@ export interface operations {
         parameters: {
             query?: {
                 userId?: string;
-                export?: "jsonl";
+                export?: "jsonl" | "ranking-report";
                 limit?: string;
             };
             header?: never;
@@ -25629,7 +25629,7 @@ export interface operations {
         parameters: {
             query?: {
                 userId?: string;
-                export?: "jsonl";
+                export?: "jsonl" | "ranking-report";
                 limit?: string;
             };
             header?: never;
