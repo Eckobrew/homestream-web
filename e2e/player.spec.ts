@@ -179,3 +179,44 @@ for (const width of [1280, 3840]) {
     expect(fallback.get('videoCapabilities')).toBe(query.get('videoCapabilities'));
   });
 }
+
+test('watch links wait for the selected profile before loading media', async ({page}) => {
+  await fixture(page);
+  let releaseProfiles!:()=>void;
+  const pendingProfiles=new Promise<void>(resolve=>{releaseProfiles=resolve;});
+  await page.route('**/api/v1/profiles**',async route=>{
+    await pendingProfiles;
+    return route.fulfill({json:{profiles:[{id:'viewer',name:'Viewer'}],activeProfileId:'viewer'}});
+  });
+  const mediaRequests:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname==='/api/v1/media/series')mediaRequests.push(request.url());});
+  await page.goto('/?watch=series',{waitUntil:'domcontentloaded'});
+  expect(mediaRequests).toHaveLength(0);
+  releaseProfiles();
+  await expect(page.locator('[data-playback-state]')).toHaveAttribute('data-playback-state','playing');
+  expect(mediaRequests).toHaveLength(1);
+  expect(await page.context().cookies()).toContainEqual(expect.objectContaining({name:'homeflix_profile_id',value:'viewer'}));
+});
+
+test('a late media response from the previous profile cannot reopen playback', async ({page}) => {
+  await fixture(page);
+  let releaseMedia!:()=>void,mediaRequested!:()=>void;
+  const pendingMedia=new Promise<void>(resolve=>{releaseMedia=resolve;});
+  const requested=new Promise<void>(resolve=>{mediaRequested=resolve;});
+  await page.route('**/api/v1/media/**',async route=>{
+    mediaRequested();await pendingMedia;
+    return route.fulfill({json:{item:series}});
+  });
+  await page.goto('/?watch=series',{waitUntil:'domcontentloaded'});
+  await requested;
+  await page.route('**/api/v1/profiles**',route=>route.fulfill({json:{profiles:[{id:'other-viewer',name:'Other viewer'}],activeProfileId:'other-viewer'}}));
+  const otherHome=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/v1/home'&&new URL(request.url()).searchParams.get('userId')==='other-viewer');
+  await page.evaluate(()=>window.dispatchEvent(new Event('homestream-integrations-updated')));
+  await otherHome;
+  const lateResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/media/series');
+  releaseMedia();
+  await (await lateResponse).finished();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await expect(page.locator('[data-playback-state]')).toHaveCount(0);
+  await expect(page.getByRole('navigation')).toBeVisible();
+});

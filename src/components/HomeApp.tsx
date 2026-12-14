@@ -34,7 +34,11 @@ export interface HomeAppProps {
 }
 
 export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: HomeAppProps = {}) {
-  const { appName: configuredAppName, activeProfile, refreshProfiles } = useProfile();
+  const { appName: configuredAppName, activeProfile, refreshProfiles, isLoadingProfiles } = useProfile();
+  const [profilesReady,setProfilesReady]=useState(false);
+  const routeProfileId=useRef<string|undefined>(activeProfile?.id);
+  routeProfileId.current=activeProfile?.id;
+  useEffect(()=>{if(!isLoadingProfiles)setProfilesReady(true);},[isLoadingProfiles]);
   const [hero, setHero] = useState<MediaItem | null>(null);
   const [heroItems, setHeroItems] = useState<MediaItem[]>([]);
   const [sections, setSections] = useState<MediaRowSection[]>([]);
@@ -247,6 +251,13 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       ]);
 
       if (sequence !== homeSequence.current) return;
+      // Configuration is independent of the frozen feed, including utility-only refreshes.
+      if (configRes.ok) {
+        const cfg=await configRes.json();
+        if(sequence!==homeSequence.current)return;
+        setServerConfig(cfg);
+        if(cfg.isSetupNeeded)setIsServerSetupOpen(true);
+      }
       if (!homeRes.ok) { const error = await homeRes.json(); setLoadError(error.error || 'Your media server is unavailable. Please try again.'); setSections([]); setHero(null); setHeroItems([]); setRequestSections([]); }
       if (homeRes.ok) {
         const homeData = await homeRes.json();
@@ -269,13 +280,6 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
         setIsDemoMode(Boolean(homeData.isDemoMode));
       }
 
-      if (configRes.ok) {
-        const cfg = await configRes.json();
-        setServerConfig(cfg);
-        if (cfg.isSetupNeeded) {
-          setIsServerSetupOpen(true);
-        }
-      }
     } catch (err) {
       console.error('Failed to load home data:', err);
     } finally {
@@ -347,9 +351,10 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   }, [loadHomeData, activeProfile?.id, fetchCategories]);
 
   useEffect(() => {
+    if(!profilesReady)return;
     checkAuth();
     loadHomeData(activeProfile?.id);
-  }, [checkAuth, loadHomeData, activeProfile?.id]);
+  }, [checkAuth, loadHomeData, activeProfile?.id,profilesReady]);
 
   useEffect(() => {
     const handleProfileChanged = (event: any) => {
@@ -367,8 +372,12 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
 
   // Deep linking and clean SEO routing on initial URL mount & browser navigation
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const syncFromLocation = () => {
+    if (typeof window === 'undefined' || !profilesReady) return;
+    let cancelled=false,sequence=0;
+    const syncFromLocation = (initial=false) => {
+      const navigation=++sequence;
+      const profileId=routeProfileId.current;
+      const isCurrent=()=>!cancelled&&navigation===sequence&&profileId===routeProfileId.current;
       const searchParams = new URLSearchParams(window.location.search);
       const clean = parseCleanRoute(window.location.pathname);
 
@@ -389,24 +398,24 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
         }
       }
 
-      const mediaParam = searchParams.get('media') || clean.mediaId || initialMediaId;
+      const mediaParam = searchParams.get('media') || clean.mediaId || (initial?initialMediaId:undefined);
       if (mediaParam) {
         apiFetch(`/api/media/${encodeURIComponent(mediaParam)}`)
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
-            if (data?.item) setModalItem(data.item);
+            if (data?.item && isCurrent()) setModalItem(data.item);
           })
           .catch(console.error);
       } else {
         setModalItem(null);
       }
 
-      const watchParam = searchParams.get('watch') || clean.watchId || initialWatchId;
+      const watchParam = searchParams.get('watch') || clean.watchId || (initial?initialWatchId:undefined);
       if (watchParam) {
         apiFetch(`/api/media/${encodeURIComponent(watchParam)}`)
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
-            if (data?.item) setPlayingState({ item: data.item });
+            if (data?.item && isCurrent()) setPlayingState({ item: data.item });
           })
           .catch(console.error);
       } else {
@@ -418,10 +427,11 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       }
     };
 
-    syncFromLocation();
-    window.addEventListener('popstate', syncFromLocation);
-    return () => window.removeEventListener('popstate', syncFromLocation);
-  }, [initialTab, initialMediaId, initialWatchId]);
+    syncFromLocation(true);
+    const navigated=()=>syncFromLocation();
+    window.addEventListener('popstate',navigated);
+    return () => {cancelled=true;window.removeEventListener('popstate',navigated);};
+  }, [initialTab, initialMediaId, initialWatchId,profilesReady]);
 
   // Prefetch categories and support keyboard shortcut [ for sidebar
   useEffect(() => {
