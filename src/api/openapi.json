@@ -99607,6 +99607,10 @@
                       "type": "string",
                       "maxLength": 8192
                     },
+                    "serverId": {
+                      "type": "string",
+                      "maxLength": 8192
+                    },
                     "cast": {
                       "type": "boolean"
                     },

@@ -44018,6 +44018,7 @@ export interface operations {
                     "application/json": {
                         apiVersion?: number;
                         appName?: string;
+                        serverId?: string;
                         cast?: boolean;
                         pairing?: string;
                         localPairing?: boolean;
