@@ -9,6 +9,16 @@ function isLocalOrTailscaleIp(ip: string): boolean {
   const clean = (ip || '').replace(/^::ffff:/i, '').split(',')[0].trim().toLowerCase();
   if (!clean) return false;
   if (clean === '::1' || clean === '127.0.0.1' || clean === 'localhost') return true;
+  const rawAllowlist = (process.env.HOMESTREAM_TRUSTED_CLIENT_IPS || '').trim();
+  if (rawAllowlist) {
+    const allowed = new Set(
+      rawAllowlist
+        .split(',')
+        .map(item => item.trim().replace(/^::ffff:/i, '').toLowerCase())
+        .filter(Boolean)
+    );
+    return allowed.has(clean);
+  }
   const parts = clean.split('.').map(Number);
   if (parts.length === 4 && parts.every(p => !isNaN(p) && p >= 0 && p <= 255)) {
     const [a, b] = parts;
