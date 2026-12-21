@@ -8,7 +8,7 @@ let video:Buffer;
 test.beforeAll(() => {
   directory=mkdtempSync(join(tmpdir(),'homestream-player-'));
   const file=join(directory,'fixture.webm');
-  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=24:d=60','-c:v','libvpx','-g','24','-b:v','100k',file]);
+  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=24:d=60','-c:v','libvpx','-threads','1','-deadline','realtime','-g','24','-b:v','100k',file]);
   video=readFileSync(file);
 });
 test.afterAll(() => rmSync(directory,{recursive:true,force:true}));
@@ -219,4 +219,30 @@ test('a late media response from the previous profile cannot reopen playback', a
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await expect(page.locator('[data-playback-state]')).toHaveCount(0);
   await expect(page.getByRole('navigation')).toBeVisible();
+});
+
+
+test('selected web subtitles recover after media track resets and Off stays off', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/?watch=series');
+  await expect(page.locator('[data-playback-state]')).toHaveAttribute('data-playback-state', 'playing');
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'English', exact: true }).click();
+  await expect(page.getByText('Test captions', { exact: true })).toBeVisible();
+  await page.locator('video').first().evaluate(element => {
+    const video = element as HTMLVideoElement;
+    video.textTracks[0].mode = 'disabled';
+    video.dispatchEvent(new Event('loadedmetadata'));
+  });
+  await expect.poll(() => page.locator('video').first().evaluate(element => (element as HTMLVideoElement).textTracks[0].mode)).toBe('hidden');
+  await expect(page.getByText('Test captions', { exact: true })).toBeVisible();
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'Off', exact: true }).click();
+  await page.locator('video').first().evaluate(element => {
+    const video = element as HTMLVideoElement;
+    video.textTracks[0].mode = 'showing';
+    video.dispatchEvent(new Event('loadedmetadata'));
+  });
+  await expect.poll(() => page.locator('video').first().evaluate(element => (element as HTMLVideoElement).textTracks[0].mode)).toBe('disabled');
+  await expect(page.getByText('Test captions', { exact: true })).toHaveCount(0);
 });

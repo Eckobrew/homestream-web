@@ -2,6 +2,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { apiFetch } from '@/api/client';
 import type { SubtitleTrack } from '@/types';
+import { bindSubtitleSelection } from './subtitle-selection';
 export function useSubtitles(itemId: string | undefined, video: RefObject<HTMLVideoElement | null>, versionId?: string) {
   const [subtitles, setSubtitles] = useState<SubtitleTrack[]>([]);
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<string | null>(null);
@@ -33,9 +34,8 @@ export function useSubtitles(itemId: string | undefined, video: RefObject<HTMLVi
     return () => controller.abort();
   }, [itemId, versionId]);
   useEffect(() => {
-    const tracks = video.current?.querySelectorAll<HTMLTrackElement>('track[data-subtitle-id]');
-    if (!tracks) return;
-    for (const track of tracks) track.track.mode = track.dataset.subtitleId === selectedSubtitleId ? 'showing' : 'disabled';
+    if (!video.current) return;
+    return bindSubtitleSelection(video.current, selectedSubtitleId);
   }, [selectedSubtitleId, subtitles, video]);
   return { subtitles, selectedSubtitleId, setSelectedSubtitleId, isLoadingSubtitles };
 }
