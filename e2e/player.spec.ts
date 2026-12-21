@@ -248,3 +248,21 @@ test('selected web subtitles recover after media track resets and Off stays off'
   await expect.poll(() => page.locator('video').first().evaluate(element => (element as HTMLVideoElement).textTracks[0].mode)).toBe('disabled');
   await expect(page.getByText('Test captions', { exact: true })).toHaveCount(0);
 });
+
+
+test('web captions render when native text tracks provide no cues', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/fixture.vtt', route => route.fulfill({ contentType: 'text/vtt', body:
+    route.request().resourceType() === 'fetch'
+      ? 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nTest captions\n'
+      : 'WEBVTT\n\n' }));
+  await page.goto('/?watch=series');
+  await expect(page.locator('[data-playback-state]')).toHaveAttribute('data-playback-state', 'playing');
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'English', exact: true }).click();
+  await expect.poll(() => page.locator('video').first().evaluate(element => (element as HTMLVideoElement).textTracks[0]?.cues?.length)).toBe(0);
+  await expect(page.getByText('Test captions', { exact: true })).toBeVisible();
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'Off', exact: true }).click();
+  await expect(page.getByText('Test captions', { exact: true })).toHaveCount(0);
+});

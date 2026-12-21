@@ -9,6 +9,7 @@ import { useMediaDelivery } from '@/player/useMediaDelivery';
 import { useCastSession } from '@/player/useCastSession';
 import { controlCastBridge, fetchCastBridgeDevices, fetchCastBridgeStatus, loadCastBridgeMedia } from '@/player/castBridge';
 import { useSubtitles } from '@/player/useSubtitles';
+import { useSubtitleCues } from '@/player/useSubtitleCues';
 import { useProgress } from '@/player/useProgress';
 import { useMediaSession } from '@/player/useMediaSession';
 import { useSessionHeartbeat } from '@/player/useSessionHeartbeat';
@@ -138,7 +139,6 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     bg: 'pill' | 'black' | 'shadow';
     bottomPct: number;
   }>({ size: 'md', color: '#ffffff', bg: 'pill', bottomPct: 12 });
-  const [activeCueLines, setActiveCueLines] = useState<string[]>([]);
 
   useEffect(() => {
     try {
@@ -193,6 +193,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
   const fallbackPlayback = usePlaybackFallback(activePlayableId || item.playableEpisodeId || (item.type !== 'Series' ? item.id : undefined), selectedVersionId, selectedAudioIndex);
   const { subtitles, selectedSubtitleId, setSelectedSubtitleId, isLoadingSubtitles } = useSubtitles(activePlayableId, videoRef, selectedVersionId);
+  const selectedSoftSubtitle = subtitles.find(track => track.id === selectedSubtitleId && !track.burnIn);
+  const { lines: activeCueLines, error: subtitleLoadError } = useSubtitleCues(videoRef, selectedSoftSubtitle?.src);
   const torrentTmdb = isTorrentStream ? tmdbIdFor(item) : undefined;
   const torrentProgressId = torrentTmdb ? item.type === 'Movie' ? `tmdb-movie-${torrentTmdb}`
     : `tmdb-ep-${torrentTmdb}-${activeEpisode?.seasonNumber || item.seasonNumber || 1}-${activeEpisode?.episodeNumber || item.episodeNumber || 1}` : undefined;
@@ -371,46 +373,6 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       if (start.autoplay) void videoRef.current.play().catch(() => {});
     }
   }, [cancelCastLoad]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const syncCues = () => {
-      const list = video.textTracks;
-      const lines: string[] = [];
-      for (let i = 0; i < list.length; i++) {
-        const track = list[i];
-        if (track.mode === 'showing') track.mode = 'hidden';
-        if (track.mode === 'hidden' && track.activeCues) {
-          for (let j = 0; j < track.activeCues.length; j++) {
-            const cue = track.activeCues[j] as VTTCue;
-            if (cue?.text) lines.push(cue.text.replace(/<[^>]+>/g, ''));
-          }
-        }
-      }
-      setActiveCueLines(previous => previous.length === lines.length && previous.every((line, index) => line === lines[index]) ? previous : lines);
-    };
-    const textTracks = video.textTracks;
-    const observed = new Set<TextTrack>();
-    const bindTracks = () => {
-      for (let i = 0; i < textTracks.length; i++) {
-        const track = textTracks[i];
-        if (!observed.has(track)) {
-          observed.add(track);
-          track.addEventListener('cuechange', syncCues);
-        }
-      }
-      syncCues();
-    };
-    textTracks.addEventListener('change', bindTracks);
-    textTracks.addEventListener('addtrack', bindTracks);
-    bindTracks();
-    return () => {
-      textTracks.removeEventListener('change', bindTracks);
-      textTracks.removeEventListener('addtrack', bindTracks);
-      observed.forEach(track => track.removeEventListener('cuechange', syncCues));
-    };
-  }, [selectedSubtitleId, subtitles, streamUrl]);
 
   // Load media stream with metadata and subtitles onto connected Chromecast receiver
   const loadCastMedia = useCallback(async (compatible = false) => {
@@ -1620,6 +1582,12 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
             />
           ))}
         </video>
+
+        {!isCasting && subtitleLoadError && (
+          <p role="alert" className="absolute bottom-24 text-sm text-white bg-black/80 px-3 py-2 rounded">
+            Subtitles could not load. Turn them off and on to retry.
+          </p>
+        )}
 
         {/* Raised Customizable Subtitle Overlay */}
         {!isCasting && activeCueLines.length > 0 && (

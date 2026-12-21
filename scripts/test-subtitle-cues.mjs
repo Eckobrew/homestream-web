@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+const source = await readFile(new URL('../src/player/subtitle-cues.ts', import.meta.url), 'utf8');
+const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { parseSubtitleCues, subtitleLinesAt } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const cues = parseSubtitleCues('\uFEFFWEBVTT\r\n\r\nNOTE ignored\r\nnot a caption\r\n\r\ncaption-1\r\n00:00:00.299 --> 00:00:02.176 align:center\r\n<i>I&apos;m here &amp; listening.</i>\r\n\r\n00:00:01.500 --> 00:00:03.000\r\nSecond speaker\r\n\r\ninvalid --> timing\r\nSkip this\r\n');
+assert.equal(cues.length, 2);
+assert.deepEqual(subtitleLinesAt(cues, 0), []);
+assert.deepEqual(subtitleLinesAt(cues, 0.299), ["I'm here & listening."]);
+assert.deepEqual(subtitleLinesAt(cues, 1.5), ["I'm here & listening.", 'Second speaker']);
+assert.deepEqual(subtitleLinesAt(cues, 2.176), ['Second speaker']);
+assert.deepEqual(subtitleLinesAt(cues, 3), []);
+assert.equal(parseSubtitleCues('WEBVTT\n\n01:02:03.000 --> 01:02:04.000\n&#x1f600; &lt;safe&gt;')[0].start, 3723);
+assert.equal(parseSubtitleCues('WEBVTT\n\n00:00:02.000 --> 00:00:01.000\nbackwards').length, 0);
+console.log('WebVTT parsing, overlapping captions, seek boundaries and resumed stream cue times passed');
