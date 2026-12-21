@@ -16,6 +16,8 @@ const episodes=[1,2].map(number=>({id:`episode${number}`,name:`Episode ${number}
 const series={id:'series',title:'Test Series',type:'Series',source:'native',status:'available',overview:'Player fixture',genres:[],posterUrl:'/demo-poster.svg',backdropUrl:'/demo-backdrop.svg',playableEpisodeId:'episode1',durationMinutes:1,playbackPositionTicks:100000000,seasons:[{id:'season1',seasonNumber:1,name:'Season 1',episodeCount:2,episodes}]};
 async function fixture(page:import('@playwright/test').Page,fail=false) {
   const progress:Record<string,unknown>[]=[];
+  // Keep fixture runs isolated even when checking a deployed frontend.
+  await page.route('**/api/**', route => route.fulfill({ json: {} }));
   await page.route('**/api/v1/accounts?status=1', route => route.fulfill({ json: { needsFirstStart: false } }));
   await page.route('**/api/v1/config',route=>route.fulfill({json:{appName:'HomeStream',isConfigured:true,isSetupNeeded:false,mediaEngine:'native'}}));
   await page.route('**/api/v1/profiles**',route=>route.fulfill({json:{profiles:[{id:'viewer',name:'Viewer'}],activeProfileId:'viewer',needsSetup:false}}));
