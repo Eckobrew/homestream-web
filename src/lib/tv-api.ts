@@ -1,3 +1,4 @@
+import { subtitleOptionLabel } from '@/player/subtitle-options';
 import { cookies, headers } from 'next/headers';
 import { MediaItem } from '@/types';
 
@@ -221,12 +222,11 @@ export async function fetchTvSubtitles(itemId: string): Promise<Array<{ id: stri
     });
     if (!res.ok) return [];
     const data = await res.json();
-    return (data.subtitles || []).map((sub: any, idx: number) => ({
+    return (data.subtitles || []).filter((sub: any) => !sub.burnIn).map((sub: any, idx: number) => ({
       id: sub.id || String(idx),
-      label: sub.title || sub.language || `Subtitle ${idx + 1}`,
+      label: subtitleOptionLabel({ title: sub.title || sub.language || `Subtitle ${idx + 1}`, language: sub.language, isForced: sub.isForced }),
       language: sub.language || 'und',
-      src: sub.burnIn ? '' : (sub.src || `/api/v1/subtitles?itemId=${encodeURIComponent(itemId)}&index=${sub.index ?? idx}`),
-      burnIn: Boolean(sub.burnIn),
+      src: sub.src || `/api/v1/subtitles?itemId=${encodeURIComponent(itemId)}&index=${sub.index ?? idx}`,
     }));
   } catch {
     return [];

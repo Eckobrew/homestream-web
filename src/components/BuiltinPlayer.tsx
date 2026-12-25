@@ -9,14 +9,17 @@ import { useMediaDelivery } from '@/player/useMediaDelivery';
 import { useCastSession } from '@/player/useCastSession';
 import { controlCastBridge, fetchCastBridgeDevices, fetchCastBridgeStatus, loadCastBridgeMedia } from '@/player/castBridge';
 import { useSubtitles } from '@/player/useSubtitles';
+import { subtitleOptionLabel } from '@/player/subtitle-options';
 import { useSubtitleCues } from '@/player/useSubtitleCues';
+import { browserSubtitleSource } from '@/player/subtitle-source';
 import { useProgress } from '@/player/useProgress';
 import { useMediaSession } from '@/player/useMediaSession';
 import { useSessionHeartbeat } from '@/player/useSessionHeartbeat';
 import { negotiatePlayback, MediaAudioTrack, MediaVersion, SkipSegment, type QualityMode } from '@/player/transport';
 import { playbackState } from '@/player/state';
+import { isTerminalCreditSkip } from '@/player/skip-segment';
 import { isTorrentStreamUrl, torrentStreamUrl, tmdbIdFor, torrentStreamStartSeconds, seekTorrentStreamUrl } from '@/player/torrent-stream';
-import { castReceiverId, castStartupState, clearCastIdle, DEFAULT_RECEIVER_ID, requestCastCapabilities, selectCastSubtitles } from '@/player/cast';
+import { castTextTracks, activeCastSubtitleIds, castReceiverId, castStartupState, clearCastIdle, DEFAULT_RECEIVER_ID, requestCastCapabilities, selectCastSubtitles } from '@/player/cast';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Hls from 'hls.js';
 import {
@@ -115,7 +118,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     }
     return '';
   });
-  const [streamDelivery, setStreamDelivery] = useState<{ url: string; type: string } | null>(null);
+  const [streamDelivery, setStreamDelivery] = useState<{ url: string; type: string; offset?: number; resume?: number } | null>(null);
   const [isTranscoding, setIsTranscoding] = useState(false);
   const [isLoadingStream, setIsLoadingStream] = useState(!streamUrl);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
@@ -123,7 +126,6 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   const [selectedVersionId, setSelectedVersionId] = useState<string | undefined>(undefined);
   const [audioTracks, setAudioTracks] = useState<MediaAudioTrack[]>([]);
   const [selectedAudioIndex, setSelectedAudioIndex] = useState<number | undefined>(undefined);
-  const [burnSubtitleIndex, setBurnSubtitleIndex] = useState<number | undefined>(undefined);
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
   const [playbackDiag, setPlaybackDiag] = useState<{ playMethod?: string; resolution?: string; sourceVideoCodec?: string; sourceAudioCodec?: string; transcodeReasons?: string } | null>(null);
   const [versionResumeSec, setVersionResumeSec] = useState<number | null>(null);
@@ -158,6 +160,10 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   // Titles that are not in the library stream straight from the swarm via the in-process torrent engine.
   const isTorrentStream = [item.videoStreamUrl, item.downloadStreamUrl, episode?.videoStreamUrl].some(isTorrentStreamUrl);
   const torrentStartSeconds = isTorrentStream && streamUrl ? torrentStreamStartSeconds(streamUrl) : 0;
+  const playbackOffsetSeconds = isTorrentStream ? torrentStartSeconds : streamDelivery?.url === streamUrl ? streamDelivery.offset || 0 : 0;
+  const nativeSeekController = useRef<AbortController | null>(null);
+  const nativeSeekTarget = useRef<number | null>(null);
+  const nativeSeekHandler = useRef<(target: number) => Promise<void>>(async () => {});
 
   const [hasTriedFallbackTranscode, setHasTriedFallbackTranscode] = useState(false);
   const [playbackDuration, setPlaybackDuration] = useState<number>(0);
@@ -191,16 +197,17 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     (item.type !== 'Series' ? item.id : undefined)
   );
 
-  const fallbackPlayback = usePlaybackFallback(activePlayableId || item.playableEpisodeId || (item.type !== 'Series' ? item.id : undefined), selectedVersionId, selectedAudioIndex);
-  const { subtitles, selectedSubtitleId, setSelectedSubtitleId, isLoadingSubtitles } = useSubtitles(activePlayableId, videoRef, selectedVersionId);
+  const { subtitles, selectedSubtitleId, setSelectedSubtitleId, isLoadingSubtitles } = useSubtitles(activePlayableId, videoRef, selectedVersionId, playbackOffsetSeconds);
   const selectedSoftSubtitle = subtitles.find(track => track.id === selectedSubtitleId && !track.burnIn);
   const { lines: activeCueLines, error: subtitleLoadError } = useSubtitleCues(videoRef, selectedSoftSubtitle?.src);
   const torrentTmdb = isTorrentStream ? tmdbIdFor(item) : undefined;
   const torrentProgressId = torrentTmdb ? item.type === 'Movie' ? `tmdb-movie-${torrentTmdb}`
     : `tmdb-ep-${torrentTmdb}-${activeEpisode?.seasonNumber || item.seasonNumber || 1}-${activeEpisode?.episodeNumber || item.episodeNumber || 1}` : undefined;
   const learningSessionId = useMemo(() => createClientId(), [torrentProgressId, activePlayableId, item.id]);
+  const fallbackPlayback = usePlaybackFallback(activePlayableId || item.playableEpisodeId || (item.type !== 'Series' ? item.id : undefined), selectedVersionId, selectedAudioIndex, qualityMode, learningSessionId);
   const reportProgress = useProgress(torrentProgressId || activePlayableId || item.playableEpisodeId || (item.type !== 'Series' ? item.id : undefined), videoRef, isPlaying && !isLoadingStream,
-    () => isCasting ? currentTimeRef.current : torrentStartSeconds + (videoRef.current?.currentTime || 0), { sessionId: learningSessionId, recommendation: item.recommendation });
+    () => isCasting ? currentTimeRef.current : playbackOffsetSeconds + (videoRef.current?.currentTime || 0), { sessionId: learningSessionId, playbackSessionId: learningSessionId, recommendation: item.recommendation });
+  useEffect(() => () => { nativeSeekController.current?.abort(); nativeSeekTarget.current = null; }, [learningSessionId]);
   const state = playbackState({ stopped, error: streamError, loading: isLoadingStream || isLoadingEpisode, buffering: isMidStreamBuffering, playing: isPlaying });
 
   const measuredPlayback = useRef({ key: '', played: false, failed: false });
@@ -330,28 +337,13 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   const changeSubtitleTrack = useCallback(
     (subId: string | null) => {
       setSelectedSubtitleId(subId);
-      const target = subId ? subtitles.find((s) => s.id === subId) : undefined;
-      if (target?.burnIn) {
-        setVersionResumeSec(videoRef.current?.currentTime || currentTime);
-        setBurnSubtitleIndex(target.index);
-      } else if (burnSubtitleIndex !== undefined) {
-        setVersionResumeSec(videoRef.current?.currentTime || currentTime);
-        setBurnSubtitleIndex(undefined);
-      }
-
       // If casting via Google Cast SDK, update active tracks on receiver
       if (isCasting && typeof window !== 'undefined' && (window as any).cast?.framework) {
         try {
           const session = (window as any).cast.framework.CastContext.getInstance().getCurrentSession();
           const media = session?.getMediaSession();
           if (media) {
-            let activeTrackIds: number[] = [];
-            if (subId !== null) {
-              const subIdx = subtitles.findIndex((s) => s.id === subId);
-              if (subIdx !== -1) {
-                activeTrackIds = [subIdx + 1];
-              }
-            }
+            const activeTrackIds = activeCastSubtitleIds(subtitles, subId);
             selectCastSubtitles({ createRequest: ids => new (window as any).chrome.cast.media.EditTracksInfoRequest(ids), editTracks: (request, success, failure) => media.editTracksInfo(request, success, failure) }, activeTrackIds.length ? activeTrackIds[0] - 1 : -1);
           }
         } catch (e) {
@@ -359,7 +351,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         }
       }
     },
-    [burnSubtitleIndex, currentTime, isCasting, setSelectedSubtitleId, subtitles]
+    [isCasting, setSelectedSubtitleId, subtitles]
   );
 
   const returnFromFailedCast = useCallback((start: { position: number; autoplay: boolean }) => {
@@ -381,8 +373,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     const previous = compatible ? castStartup.current : null;
     setCastError(false);
     const start = {
-      position: previous?.position ?? (compatible ? currentTimeRef.current : videoRef.current?.currentTime ?? currentTimeRef.current),
-      autoplay: previous?.autoplay ?? (videoRef.current ? !videoRef.current.paused : true),
+      position: previous?.position ?? (compatible || isCasting ? currentTimeRef.current : playbackOffsetSeconds + (videoRef.current?.currentTime ?? currentTimeRef.current)),
+      autoplay: previous?.autoplay ?? (isCasting ? isPlaying : videoRef.current ? !videoRef.current.paused : true),
       attempt: generation,
       deadline: Date.now() + 30_000,
     };
@@ -413,6 +405,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         const params = new URLSearchParams({ itemId: targetId, receiver: 'cast', audioCodecs: 'aac,mp3', forceTranscode: String(compatible) });
         if (selectedVersionId) params.set('versionId', selectedVersionId);
         if (selectedAudioIndex !== undefined) params.set('audioIndex', String(selectedAudioIndex));
+        params.set('playbackSessionId', `${learningSessionId}-cast`);
+
         if (activeEpisode) {
           if (activeEpisode.seasonNumber) params.set('season', String(activeEpisode.seasonNumber));
           if (activeEpisode.episodeNumber) params.set('episode', String(activeEpisode.episodeNumber));
@@ -466,10 +460,17 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       mediaInfo.customData = { itemId: targetId, streamItemId: torrentProgressId || targetId, attempt: generation, playback: { durationSeconds: finalDuration > 0 ? finalDuration : undefined } };
       clearCastIdle(session);
 
-      if (subtitles && subtitles.length > 0 && (window as any).chrome?.cast?.media?.Track) {
-        mediaInfo.tracks = subtitles.map((sub, idx) => {
+      // Cast plays its own timeline; fetch unshifted tracks rather than reusing
+      // captions retimed for a locally resumed HLS stream.
+      const captionQuery = new URLSearchParams({ itemId: targetId });
+      if (selectedVersionId) captionQuery.set('versionId', selectedVersionId);
+      const captionResponse = await apiFetch(`/api/subtitles?${captionQuery}`);
+      const castSubtitles: SubtitleTrack[] = captionResponse.ok ? (await captionResponse.json()).subtitles || [] : [];
+      if (generation !== castLoadGeneration.current) return;
+      if (castSubtitles.length > 0 && (window as any).chrome?.cast?.media?.Track) {
+        mediaInfo.tracks = castTextTracks(castSubtitles).map((sub) => {
           const track = new (window as any).chrome.cast.media.Track(
-            idx + 1,
+            sub.castTrackId,
             (window as any).chrome.cast.media.TrackType.TEXT
           );
           const normalizedSub = sub.src.startsWith('/api/native/') ? sub.src.replace(/^\/api\/native\//, '/api/v1/native/') : sub.src;
@@ -485,8 +486,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       const request = new (window as any).chrome.cast.media.LoadRequest(mediaInfo);
       request.currentTime = start.position;
       request.autoplay = start.autoplay;
-      const selectedTrack = subtitles.findIndex(track => track.id === selectedSubtitleId);
-      if (selectedTrack >= 0) request.activeTrackIds = [selectedTrack + 1];
+      request.activeTrackIds = activeCastSubtitleIds(castSubtitles, selectedSubtitleId);
 
       session.loadMedia(request).then(
         () => {
@@ -502,7 +502,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     } catch {
       failed();
     }
-  }, [currentTitle, item, activeEpisode, subtitles, activePlayableId, isTorrentStream, torrentProgressId, selectedSubtitleId, selectedVersionId, selectedAudioIndex, cancelCastLoad, returnFromFailedCast]);
+  }, [currentTitle, item, activeEpisode, subtitles, activePlayableId, isTorrentStream, torrentProgressId, selectedSubtitleId, selectedVersionId, selectedAudioIndex, learningSessionId, isCasting, isPlaying, playbackOffsetSeconds, cancelCastLoad, returnFromFailedCast]);
   castLoadRef.current = loadCastMedia;
 
   const inspectCastStartup = useCallback((media: unknown) => {
@@ -730,7 +730,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         loadCastMedia();
       }
     }
-  }, [streamUrl, activeEpisode, activePlayableId, item, isCasting, loadCastMedia]);
+  }, [streamUrl, activeEpisode, activePlayableId, item, isCasting, loadCastMedia, subtitles, selectedSubtitleId]);
 
   // Resolve known media duration in seconds
   const knownDurationSeconds =
@@ -794,11 +794,11 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
     const controller = new AbortController();
     let isMounted = true;
-    negotiatePlayback(targetId, mime => videoRef.current?.canPlayType(mime) || '', controller.signal, false, selectedVersionId, selectedAudioIndex, burnSubtitleIndex, qualityMode)
+    negotiatePlayback(targetId, mime => videoRef.current?.canPlayType(mime) || '', controller.signal, false, selectedVersionId, selectedAudioIndex, undefined, qualityMode, learningSessionId, versionResumeSec ?? (activeEpisode ? activeEpisode.playbackPositionTicks || 0 : item.playbackPositionTicks || 0) / 10000000)
       .then((data) => {
         if (!isMounted) return;
         if (data.streamUrl) {
-          setStreamDelivery({ url: data.streamUrl, type: data.contentType || '' });
+          setStreamDelivery({ url: data.streamUrl, type: data.contentType || '', offset: (data.startTimeTicks || 0) / 10000000, resume: Math.max(0, (data.requestedStartSeconds || 0) - (data.startTimeTicks || 0) / 10000000) });
           setStreamUrl(data.streamUrl);
           setIsTranscoding(Boolean(data.isTranscoding));
           setPlaybackDiag({
@@ -835,7 +835,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     return () => {
       isMounted = false; controller.abort();
     };
-  }, [activePlayableId, item, isLibraryItem, isTorrentStream, activeEpisode, selectedVersionId, selectedAudioIndex, burnSubtitleIndex, qualityMode]);
+  }, [activePlayableId, item, isLibraryItem, isTorrentStream, activeEpisode, selectedVersionId, selectedAudioIndex, qualityMode, learningSessionId]);
 
   // Parse Trickplay WebVTT sprite sheet cues when trickplayUrl is available
   useEffect(() => {
@@ -903,7 +903,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         if (video) {
           const targetSec = (room.positionTicks || 0) / 10_000_000;
           if (Math.abs(video.currentTime - targetSec) > 2.5) {
-            video.currentTime = targetSec;
+            void nativeSeekHandler.current(targetSec);
           }
           if (room.isPaused && !video.paused) {
             video.pause();
@@ -937,8 +937,9 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       setIsLoadingStream(true);
 
       void fallbackPlayback({
+        position: currentTimeRef.current,
         ready: data => {
-          setStreamDelivery({url:data.streamUrl,type:data.contentType || ''});
+          setStreamDelivery({url:data.streamUrl,type:data.contentType || '',offset:(data.startTimeTicks || 0)/10000000,resume:Math.max(0,(data.requestedStartSeconds || 0)-(data.startTimeTicks || 0)/10000000)});
           setStreamUrl(data.streamUrl);setIsTranscoding(true);setStreamError(false);
           if(data.durationSeconds){setPlaybackDuration(data.durationSeconds);setDuration(data.durationSeconds);}
         },
@@ -961,8 +962,9 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     if (isLibraryItem && targetId) {
       setHasTriedFallbackTranscode(true);
       void fallbackPlayback({
+        position: currentTimeRef.current,
         ready: data => {
-          setStreamDelivery({url:data.streamUrl,type:data.contentType || ''});
+          setStreamDelivery({url:data.streamUrl,type:data.contentType || '',offset:(data.startTimeTicks || 0)/10000000,resume:Math.max(0,(data.requestedStartSeconds || 0)-(data.startTimeTicks || 0)/10000000)});
           setStreamUrl(data.streamUrl);setIsTranscoding(true);setStreamError(false);
           if(data.durationSeconds){setPlaybackDuration(data.durationSeconds);setDuration(data.durationSeconds);}
         },
@@ -1000,7 +1002,8 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
 
   useMediaDelivery({
     url: streamUrl, contentType: streamDelivery?.url === streamUrl ? streamDelivery.type : '', itemId: activePlayableId,
-    resumeSeconds: isTorrentStream ? 0 : versionResumeSec !== null
+    sourceOffset: playbackOffsetSeconds,
+    resumeSeconds: streamDelivery?.url === streamUrl && streamDelivery.resume !== undefined ? streamDelivery.resume : isTorrentStream ? 0 : versionResumeSec !== null
       ? versionResumeSec
       : (activeEpisode ? activeEpisode.playbackPositionTicks || 0 : item.playbackPositionTicks || 0) / 10000000,
     videoRef, hlsRef, revision: streamDelivery, setIsLoadingStream, setIsPlaying, setCurrentTime, onError: handlePlaybackError,
@@ -1023,14 +1026,15 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       if (buffEnd === 0 && b.length > 0) {
         buffEnd = b.end(b.length - 1);
       }
-      setBuffered(Math.min(100, Math.max(0, ((torrentStartSeconds + buffEnd) / effectiveDuration) * 100)));
+      setBuffered(Math.min(100, Math.max(0, ((playbackOffsetSeconds + buffEnd) / effectiveDuration) * 100)));
     }
   };
 
   const handleTimeUpdate = () => {
     if (isCasting) return;
     if (videoRef.current && !isScrubbing) {
-      const cur = torrentStartSeconds + videoRef.current.currentTime;
+      if (nativeSeekTarget.current !== null) return;
+      const cur = playbackOffsetSeconds + videoRef.current.currentTime;
       setCurrentTime(previous => Math.floor(previous) === Math.floor(cur) ? previous : cur);
 
       // Always anchor duration to true whole movie length (knownDurationSeconds)
@@ -1138,6 +1142,35 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     setStreamUrl(next);
   };
 
+  const seekLocalTo = async (target: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    nativeSeekController.current?.abort();
+    const relative = target - playbackOffsetSeconds;
+    const inRange = Array.from({ length: video.seekable.length }, (_, index) => index)
+      .some(index => relative >= video.seekable.start(index) && relative <= video.seekable.end(index));
+    if (!isTranscoding || inRange) { nativeSeekTarget.current = null; video.currentTime = Math.max(0, relative); setCurrentTime(target); return; }
+    const targetId = activePlayableId || item.playableEpisodeId || item.id;
+    const controller = new AbortController();
+    nativeSeekController.current = controller;
+    nativeSeekTarget.current = target;
+    setCurrentTime(target); setIsLoadingStream(true);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (controller.signal.aborted) return;
+      const data = await negotiatePlayback(targetId, mime => video.canPlayType(mime), controller.signal, hasTriedFallbackTranscode,
+        selectedVersionId, selectedAudioIndex, undefined, qualityMode, learningSessionId, target);
+      if (controller.signal.aborted) return;
+      const offset = (data.startTimeTicks || 0) / 10000000;
+      setStreamDelivery({ url: data.streamUrl, type: data.contentType || '', offset, resume: Math.max(0, target - offset) });
+      setStreamUrl(data.streamUrl); setIsTranscoding(data.isTranscoding); setStreamError(false);
+    } catch {
+      if (!controller.signal.aborted) { nativeSeekTarget.current = null; setIsLoadingStream(false); setStreamError(true); }
+    }
+  };
+
+  nativeSeekHandler.current = seekLocalTo;
+
   const seek = (seconds: number) => {
     const targetDuration = duration > 0 ? duration : (knownDurationSeconds || videoRef.current?.duration || 100);
     const newTime = Math.max(0, Math.min(currentTime + seconds, targetDuration));
@@ -1159,8 +1192,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     }
     if (!videoRef.current) return;
     if (isTorrentStream) { seekTorrentTo(newTime); resetControlsTimer(); return; }
-    videoRef.current.currentTime = newTime;
-    setCurrentTime(newTime);
+    void seekLocalTo(newTime);
     resetControlsTimer();
   };
 
@@ -1273,7 +1305,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
       }
     }
     if (isTorrentStream) seekTorrentTo(currentTime);
-    else if (videoRef.current) videoRef.current.currentTime = currentTime;
+    else void seekLocalTo(currentTime);
     resetControlsTimer();
   };
 
@@ -1340,7 +1372,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
     }
     if (isTorrentStream && !isCasting) { seekTorrentTo(0); resetControlsTimer(); return; }
     if (videoRef.current) {
-      videoRef.current.currentTime = 0;
+      void seekLocalTo(0);
       videoRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     }
     setCurrentTime(0);
@@ -1413,7 +1445,9 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose();
+      if (e.key === 'Escape') { handleClose(); return; }
+      const target = e.target as HTMLElement | null;
+      if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName || '')) return;
       if (e.key === ' ' || e.key === 'k') {
         e.preventDefault();
         togglePlay();
@@ -1530,7 +1564,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
           onPlay={() => setIsPlaying(true)}
           onPause={() => { if (!isCasting) setIsPlaying(false); }}
           onPlaying={() => { if (!measuredPlayback.current.played) { measuredPlayback.current.played = true; trackRecommendation(item, 'play', undefined, undefined, learningSessionId, torrentProgressId || activePlayableId || item.id); } reportProgress(false); setIsPlaying(true); setIsLoadingStream(false); setIsMidStreamBuffering(false); }}
-          onCanPlay={() => setIsMidStreamBuffering(false)}
+          onCanPlay={() => { nativeSeekTarget.current = null; setIsMidStreamBuffering(false); }}
           onLoadedMetadata={handleLoadedMetadata}
           onError={handlePlaybackError}
           onEnded={() => {
@@ -1575,7 +1609,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
               id={`sub-${sub.id}`}
               data-subtitle-id={sub.id}
               kind="subtitles"
-              src={sub.src}
+              src={browserSubtitleSource(sub.src!)}
               srcLang={sub.language}
               label={sub.title}
               default={sub.isDefault}
@@ -1831,7 +1865,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
                 <Subtitles size={14} />
                 <span>
                   Subtitles:{' '}
-                  {selectedSubtitleId ? subtitles.find((s) => s.id === selectedSubtitleId)?.title || 'On' : 'Off'}
+                  {selectedSubtitleId ? (subtitles.find((s) => s.id === selectedSubtitleId) ? subtitleOptionLabel(subtitles.find((s) => s.id === selectedSubtitleId)!) : 'On') : 'Off'}
                 </span>
               </button>
 
@@ -1982,6 +2016,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
               onChange={handleScrubChange}
               onMouseUp={handleScrubEnd}
               onTouchEnd={handleScrubEnd}
+              onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) handleScrubEnd(); }}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20"
               aria-label="Seek time"
             />
@@ -2215,7 +2250,7 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
                                 : 'text-neutral-300 hover:bg-white/10 border border-transparent'
                             }`}
                           >
-                            <span className="truncate pr-2">{sub.title}</span>
+                            <span className="truncate pr-2">{subtitleOptionLabel(sub)}</span>
                             {selectedSubtitleId === sub.id && <Check size={14} className="text-[#E50914]" />}
                           </button>
                         ))}
@@ -2605,13 +2640,20 @@ export const BuiltinPlayer: React.FC<BuiltinPlayerProps> = ({
         <button
           onClick={() => {
             const targetSec = activeSkipSegment.endSeconds;
+            if (!isCasting && videoRef.current && isTerminalCreditSkip(activeSkipSegment,duration)) {
+              videoRef.current.pause();
+              reportProgress(true,Math.round(duration * 10000000));
+              setCurrentTime(duration);
+              videoRef.current.dispatchEvent(new Event('ended'));
+              return;
+            }
             const castMedia = (window as any).cast?.framework?.CastContext?.getInstance?.()?.getCurrentSession?.()?.getMediaSession?.();
             if (isCasting && castMedia && (window as any).chrome?.cast?.media?.SeekRequest) {
               const req = new (window as any).chrome.cast.media.SeekRequest();
               req.currentTime = targetSec;
               castMedia.seek(req, () => {}, () => {});
             } else if (videoRef.current) {
-              videoRef.current.currentTime = targetSec;
+              void seekLocalTo(targetSec);
             }
             setCurrentTime(targetSec);
           }}

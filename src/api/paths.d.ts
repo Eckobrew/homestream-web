@@ -3060,6 +3060,13 @@ export interface components {
             language?: string;
         };
         PlaybackResponse: {
+            startTimeTicks?: number;
+            resumePositionTicks?: number;
+            selectedVersionId?: string;
+            sourceVideoCodec?: string;
+            sourceAudioCodec?: string;
+            transcodeReasons?: string;
+            resolution?: string;
             streamUrl: string;
             isTranscoding: boolean;
             durationSeconds?: number;
@@ -7092,6 +7099,7 @@ export interface operations {
                 subtitle?: string;
                 index?: string;
                 sidecar?: string;
+                subtitleStartTicks?: string;
                 download?: string;
                 prepare?: string;
                 maxHeight?: string;
@@ -8465,6 +8473,7 @@ export interface operations {
         parameters: {
             query: {
                 userId?: string;
+                playbackSessionId?: string;
                 itemId: string;
                 startTimeTicks?: string;
                 forceTranscode?: "true" | "false";
@@ -8682,6 +8691,7 @@ export interface operations {
                     action?: "startOver" | "hideContinueWatching";
                     recordedAt?: number;
                     sessionId?: string;
+                    playbackSessionId?: string;
                     recommendation?: {
                         id: string;
                         rowId: string;
@@ -9689,6 +9699,7 @@ export interface operations {
                 mediaSourceId?: string;
                 versionId?: string;
                 index?: string;
+                startTimeTicks?: string;
             };
             header?: never;
             path?: never;
@@ -27807,6 +27818,7 @@ export interface operations {
                 subtitle?: string;
                 index?: string;
                 sidecar?: string;
+                subtitleStartTicks?: string;
                 download?: string;
                 prepare?: string;
                 maxHeight?: string;
@@ -29180,6 +29192,7 @@ export interface operations {
         parameters: {
             query: {
                 userId?: string;
+                playbackSessionId?: string;
                 itemId: string;
                 startTimeTicks?: string;
                 forceTranscode?: "true" | "false";
@@ -29772,6 +29785,7 @@ export interface operations {
                 mediaSourceId?: string;
                 versionId?: string;
                 index?: string;
+                startTimeTicks?: string;
             };
             header?: never;
             path?: never;
@@ -46955,6 +46969,7 @@ export interface operations {
                     action?: "startOver" | "hideContinueWatching";
                     recordedAt?: number;
                     sessionId?: string;
+                    playbackSessionId?: string;
                     recommendation?: {
                         id: string;
                         rowId: string;

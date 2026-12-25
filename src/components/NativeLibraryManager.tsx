@@ -77,6 +77,8 @@ const hardwareLabels = {
 type HardwareMode = keyof typeof hardwareLabels;
 
 interface ActiveStream {
+  pid?: number;
+  state?: string;
   id: string;
   title: string;
   profileId: string;
@@ -86,6 +88,10 @@ interface ActiveStream {
   bitrateMbps: number;
   startedAt: string;
 }
+
+interface TranscodeLifecycleEvent { sessionId: string; pid?: number; at: number; event: string; reason?: string; exitCode?: number | null; signal?: string | null; }
+interface TranscodeLifecycle { preparing: number; stopping: TranscodeLifecycleEvent[]; recent: TranscodeLifecycleEvent[]; }
+const lifecycleLabels: Record<string, string> = { started: 'Started', 'stop-requested': 'Stop requested', 'process-exited': 'Process exited', 'force-kill': 'Forced shutdown', 'files-removed': 'Files removed', 'cleanup-failed': 'Cleanup failed' };
 
 interface WatchStats {
   totalWatchHours: number;
@@ -109,6 +115,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
   const [hardwareAcceleration, setHardwareAcceleration] = useState<HardwareMode[]>([]);
   const [items, setItems] = useState<NativeItemSummary[]>([]);
   const [streams, setStreams] = useState<ActiveStream[]>([]);
+  const [lifecycle, setLifecycle] = useState<TranscodeLifecycle>({ preparing: 0, stopping: [], recent: [] });
   const [stats, setStats] = useState<WatchStats | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ scannedFiles: number; addedItems: number } | null>(null);
@@ -130,8 +137,8 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
   } | null>(null);
   const [trickplayBackfill, setTrickplayBackfill] = useState<{ running: boolean; total: number; completed: number; currentFile?: string } | null>(null);
   const [cacheStats, setCacheStats] = useState<{ artworkBytes: number; trickplayBytes: number; transcodeBytes: number; subtitleCacheBytes: number } | null>(null);
-  const [introDetection, setIntroDetection] = useState<{ running: boolean; total: number; completed: number; detected: number; currentSeries?: string } | null>(null);
-  const [introPreviews, setIntroPreviews] = useState<Array<{ fileId: string; itemId: string; title: string; seriesTitle?: string; seasonNumber?: number; episodeNumber?: number; confidence: number; startSeconds: number; endSeconds: number }>>([]);
+  const [introDetection, setIntroDetection] = useState<{ running: boolean; total: number; completed: number; detected: number; currentSeries?: string; phase?: string; error?: string } | null>(null);
+  const [introPreviews, setIntroPreviews] = useState<Array<{ fileId: string; itemId: string; title: string; seriesTitle?: string; seasonNumber?: number; episodeNumber?: number; confidence: number; type: 'intro' | 'recap' | 'credits'; startSeconds: number; endSeconds: number }>>([]);
   const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; createdAt: string }>>([]);
   const [backupSchedule, setBackupSchedule] = useState<{ enabled: boolean; intervalHours: number; retentionCount: number; lastRunAt?: string; lastStatus?: string } | null>(null);
   const [backupVerifyMsg, setBackupVerifyMsg] = useState('');
@@ -166,6 +173,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
       setItems(d.items || []);
       setAdminFiles(Array.isArray(d.adminFiles) ? d.adminFiles : []);
       setStreams(d.activeStreams || []);
+      if (d.lifecycle) setLifecycle(d.lifecycle);
       setStats(d.stats || null);
       setHealth(d.health || null);
       setTrickplayBackfill(d.trickplayBackfill || null);
@@ -187,16 +195,34 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
   }, []);
 
   useEffect(() => {
+    if (section !== 'playback' || (playbackGroup !== 'all' && playbackGroup !== 'streams')) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      try {
+        const response = await apiFetch('/api/native/library?view=streams', { signal: controller.signal });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        setStreams(data.streams || []);
+        if (data.lifecycle) setLifecycle(data.lifecycle);
+      } catch { /* Preserve the last snapshot while offline. */ }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [section, playbackGroup]);
+
+  useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!scanning) return;
+    if (!scanning && !introDetection?.running && !trickplayBackfill?.running) return;
     const timer = setInterval(() => {
       void load();
     }, 2000);
     return () => clearInterval(timer);
-  }, [scanning, load]);
+  }, [scanning, introDetection?.running, trickplayBackfill?.running, load]);
 
   const postAction = async (payload: Record<string, unknown>, okText: string) => {
     setStatusMsg('');
@@ -275,7 +301,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
               <span>Library Manager</span>
             </h3>
             <p className="text-xs text-neutral-400 mt-0.5">
-              Native directory scanner, TMDB indexer, FFmpeg HLS transcoder, Skip Intro/Credits, Multi-Version grouping, Trickplay, SyncPlay, and Watch Stats.
+              Native directory scanner, TMDB indexer, FFmpeg HLS transcoder, Skip Recap/Intro/Credits, Multi-Version grouping, Trickplay, SyncPlay, and Watch Stats.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -620,8 +646,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
             ['allowDirectPlay', 'Allow Direct Play (HTTP Range)'],
             ['allowDirectStream', 'Allow Direct Stream / Remux'],
             ['hdrToneMapping', 'HDR → SDR Tone Mapping'],
-            ['burnInImageSubtitles', 'Burn-in PGS / VOBSUB / ASS'],
-            ['enableSkipIntroCredits', 'Skip Intro & Credits (Chapters)'],
+            ['enableSkipIntroCredits', 'Skip Recap, Intro & Credits'],
             ['enableMultiVersionGrouping', 'Multi-Version Quality Grouping'],
             ['enableTrickplay', 'Trickplay Seek Thumbnails (Opt-in)'],
             ['enableSyncPlay', 'SyncPlay (Watch Together)'],
@@ -651,10 +676,10 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5 space-y-3">
           <h3 className="font-semibold text-base flex items-center gap-2">
             <Activity size={16} className="text-emerald-400" />
-            <span>Active Native Streams ({streams.length})</span>
+            <span>Playback Sessions ({streams.length})</span>
           </h3>
           {streams.length === 0 ? (
-            <p className="text-xs text-neutral-500">No active native transcode sessions.</p>
+            <p className="text-xs text-neutral-500">No active native playback sessions.</p>
           ) : (
             <div className="space-y-2">
               {streams.map((s) => (
@@ -666,11 +691,12 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
                     <div className="font-semibold text-white">{s.title}</div>
                     <div className="text-neutral-400">
                       {s.mode.toUpperCase()} • {s.videoCodec}/{s.audioCodec} • {s.bitrateMbps} Mbps
+                      <div>{s.state === 'completed' ? 'Encoding finished; playback retained' : s.state === 'failed' ? 'Encoder failed' : s.state || 'Active'}{s.pid ? ` · PID ${s.pid}` : ''}</div>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => void postAction({ action: 'stopStream', sessionId: s.id }, 'Stopped stream.')}
+                    onClick={() => void postAction({ action: 'stopStream', sessionId: s.id }, 'Stop requested.')}
                     className="flex items-center gap-1 px-2.5 py-1 rounded bg-red-600/20 text-red-400 hover:bg-red-600/30"
                   >
                     <Square size={12} /> Stop
@@ -679,6 +705,15 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
               ))}
             </div>
           )}
+          <p className="text-xs text-neutral-400">Preparing: {lifecycle.preparing} · Stopping / cleaning up: {lifecycle.stopping.length}</p>
+          {lifecycle.recent.length > 0 && <details className="text-xs text-neutral-400">
+            <summary className="cursor-pointer">Recent transcode lifecycle</summary>
+            <ul className="mt-2 space-y-1">{lifecycle.recent.slice(-12).reverse().map((event, index) => <li key={`${event.sessionId}-${event.at}-${index}`}>
+              {new Date(event.at).toLocaleTimeString()} · {event.sessionId.slice(0, 8)} · {lifecycleLabels[event.event] || event.event}
+              {event.reason ? ` (${event.reason.replace(/-/g, ' ')})` : ''}{event.pid ? ` · PID ${event.pid}` : ''}
+              {event.signal ? ` · ${event.signal}` : event.exitCode != null ? ` · exit ${event.exitCode}` : ''}
+            </li>)}</ul>
+          </details>}
         </div>
 
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5 space-y-3">
@@ -785,27 +820,41 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
               setSkipRecapStart(''); setSkipRecapEnd('');
               setSkipIntroStart(''); setSkipIntroEnd('');
               setSkipCreditsStart(''); setSkipCreditsEnd('');
-              void postAction({ action: 'setSkipSegments', fileId: skipFileId, reset: true }, `Reset ${skipFileId} to chapter defaults.`);
+              void postAction({ action: 'setSkipSegments', fileId: skipFileId, reset: true }, `Reset ${skipFileId} to automatic and chapter timings.`);
             }}
             className="px-3.5 py-2 rounded-lg border border-neutral-700 hover:bg-neutral-800 disabled:opacity-50 text-neutral-200 font-semibold"
           >
-            Reset to Chapter Defaults
+            Reset to Automatic / Chapter Timings
           </button>
         </div>
 
+        <label className="inline-flex cursor-pointer items-center rounded-lg border border-neutral-700 px-3 py-2 text-neutral-200">
+          Import timestamp file
+          <input type="file" accept="application/json,.json" className="sr-only" onChange={async (event) => {
+            const file = event.target.files?.[0]; event.target.value = '';
+            if (!file) return;
+            try {
+              if (file.size > 1024 * 1024) throw new Error('Timestamp file must be smaller than 1 MB.');
+              const data = JSON.parse(await file.text());
+              const items = Array.isArray(data.items) ? data.items : [{fileId: data.fileId || skipFileId, segments: data.segments}];
+              await postAction({action:'importSkipSegments',items}, 'Imported timestamp overrides.');
+            } catch (error) { setStatusMsg(error instanceof Error ? error.message : 'Invalid timestamp file.'); }
+          }} />
+        </label>
+
         {introPreviews.length > 0 && (
           <div className="border-t border-neutral-800 pt-3 space-y-2">
-            <div className="font-semibold text-neutral-200">Unpublished Auto-Detected Intros ({introPreviews.length})</div>
+            <div className="font-semibold text-neutral-200">Detected Recaps, Intros and Credits for Review ({introPreviews.length})</div>
             {introPreviews.map((p) => (
-              <div key={p.fileId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950/60 px-3 py-2">
+              <div key={`${p.fileId}:${p.type}:${p.startSeconds}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-neutral-950/60 px-3 py-2">
                 <div>
                   <span className="font-semibold text-white">{p.seriesTitle ? `${p.seriesTitle} S${p.seasonNumber}E${p.episodeNumber} — ` : ''}{p.title}</span>
-                  <span className="ml-2 text-neutral-400">{p.startSeconds}s–{p.endSeconds}s • {Math.round(p.confidence * 100)}% confidence</span>
+                  <span className="ml-2 text-neutral-400">{p.type} • {p.startSeconds}s–{p.endSeconds}s • {Math.round(p.confidence * 100)}% confidence</span>
                 </div>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => void postAction({ action: 'introPreviewApprove', fileId: p.fileId, startSeconds: p.startSeconds, endSeconds: p.endSeconds }, `Published intro for ${p.title}.`)}
+                    onClick={() => void postAction({ action: 'introPreviewApprove', fileId: p.fileId, startSeconds: p.startSeconds, endSeconds: p.endSeconds, type: p.type }, `Published ${p.type} for ${p.title}.`)}
                     className="px-2.5 py-1 rounded bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30"
                   >
                     Approve &amp; Publish
@@ -897,7 +946,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
           <div className="grid md:grid-cols-2 gap-6 text-xs">
             <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-white">Trickplay &amp; Intro Jobs</h3>
+                <h3 className="text-base font-bold text-white">Trickplay, Recap, Intro &amp; Credit Jobs</h3>
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -910,10 +959,10 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
                   <button
                     type="button"
                     disabled={Boolean(introDetection?.running)}
-                    onClick={() => void postAction({ action: 'introDetectionStart' }, 'Started background intro detection.')}
+                    onClick={() => void postAction({ action: 'introDetectionStart' }, 'Started background recap, intro and credit detection.')}
                     className="px-3 py-1.5 rounded border border-neutral-700 hover:bg-neutral-800 text-neutral-200 font-semibold"
                   >
-                    {introDetection?.running ? `Detecting (${introDetection.completed}/${introDetection.total})` : 'Detect Intros'}
+                    {introDetection?.running ? `Detecting (${introDetection.completed}/${introDetection.total})` : 'Detect Recaps, Intros & Credits'}
                   </button>
                 </div>
               </div>
@@ -924,7 +973,7 @@ export function NativeLibraryManager({ section = 'all' }: { section?: 'all' | 'l
               )}
               {introDetection && (
                 <p className="text-neutral-400">
-                  Intro Detection: {introDetection.running ? `Scanning ${introDetection.currentSeries || ''} (${introDetection.completed}/${introDetection.total})` : `Idle • ${introPreviews.length} pending review`}
+                  Recap, Intro and Credit Detection: {introDetection.error ? introDetection.error : introDetection.phase === 'waiting-for-playback' ? 'Waiting for playback to finish' : introDetection.running ? `Scanning ${introDetection.currentSeries || ''} (${introDetection.completed}/${introDetection.total})` : `Idle • ${introPreviews.length} pending review`}
                 </p>
               )}
             </div>

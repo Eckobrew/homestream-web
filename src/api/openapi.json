@@ -9362,6 +9362,16 @@
             }
           },
           {
+            "name": "subtitleStartTicks",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "maxLength": 16
+            }
+          },
+          {
             "name": "download",
             "in": "query",
             "required": false,
@@ -12742,6 +12752,17 @@
             }
           },
           {
+            "name": "playbackSessionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          {
             "name": "itemId",
             "in": "query",
             "required": true,
@@ -13405,6 +13426,12 @@
                     "maximum": 9007199254740991
                   },
                   "sessionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[a-zA-Z0-9_-]+$"
+                  },
+                  "playbackSessionId": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128,
@@ -15948,6 +15975,16 @@
           },
           {
             "name": "index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "maxLength": 16
+            }
+          },
+          {
+            "name": "startTimeTicks",
             "in": "query",
             "required": false,
             "schema": {
@@ -60201,6 +60238,16 @@
             }
           },
           {
+            "name": "subtitleStartTicks",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "maxLength": 16
+            }
+          },
+          {
             "name": "download",
             "in": "query",
             "required": false,
@@ -63553,6 +63600,17 @@
             }
           },
           {
+            "name": "playbackSessionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          {
             "name": "itemId",
             "in": "query",
             "required": true,
@@ -65153,6 +65211,16 @@
           },
           {
             "name": "index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "maxLength": 16
+            }
+          },
+          {
+            "name": "startTimeTicks",
             "in": "query",
             "required": false,
             "schema": {
@@ -106759,6 +106827,12 @@
                     "maxLength": 128,
                     "pattern": "^[a-zA-Z0-9_-]+$"
                   },
+                  "playbackSessionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[a-zA-Z0-9_-]+$"
+                  },
                   "recommendation": {
                     "type": "object",
                     "properties": {
@@ -110423,6 +110497,27 @@
       "PlaybackResponse": {
         "type": "object",
         "properties": {
+          "startTimeTicks": {
+            "type": "number"
+          },
+          "resumePositionTicks": {
+            "type": "number"
+          },
+          "selectedVersionId": {
+            "type": "string"
+          },
+          "sourceVideoCodec": {
+            "type": "string"
+          },
+          "sourceAudioCodec": {
+            "type": "string"
+          },
+          "transcodeReasons": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
           "streamUrl": {
             "type": "string"
           },

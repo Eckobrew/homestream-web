@@ -70,6 +70,29 @@ test('unavailable negotiation shows an error and can be closed',async({page})=>{
   await expect(page.locator('[data-playback-state]')).toHaveCount(0);
 });
 
+test('terminal credit skip finishes a partial HLS stream without negotiating an empty tail', async ({page}) => {
+  const progress = await fixture(page);
+  const playlist = join(directory,'terminal.m3u8');
+  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=24:d=16','-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-g','24','-f','hls','-hls_time','2','-hls_list_size','0',playlist]);
+  await page.route('**/terminal-hls**',route=>{
+    const asset=new URL(route.request().url()).searchParams.get('asset');
+    return asset ? route.fulfill({contentType:'video/mp2t',body:readFileSync(join(directory,asset))})
+      : route.fulfill({contentType:'application/vnd.apple.mpegurl',body:readFileSync(playlist,'utf8').replace(/^(terminal\d+\.ts)$/gm,'?asset=$1')});
+  });
+  const requests: URL[] = [];
+  await page.route('**/api/v1/playback?**',route=>{
+    const url=new URL(route.request().url());requests.push(url);
+    return route.fulfill({json:url.searchParams.get('itemId')==='episode2'
+      ? {streamUrl:'/fixture.webm',isTranscoding:false,durationSeconds:60,contentType:'video/webm'}
+      : {streamUrl:'/terminal-hls',isTranscoding:true,durationSeconds:60,contentType:'application/vnd.apple.mpegurl',skipSegments:[{type:'credits',startSeconds:9,endSeconds:60}]}});
+  });
+  await page.goto('/?watch=series');
+  await page.getByRole('button',{name:'Skip Credits'}).click();
+  await expect.poll(()=>progress.some(value=>value.itemId==='episode1' && value.isStopped===true && value.positionTicks===600000000)).toBe(true);
+  await expect(page.getByText(/Episode 2/).first()).toBeVisible();
+  expect(requests.some(url=>Number(url.searchParams.get('startTimeTicks'))>=590000000)).toBe(false);
+});
+
 test('HLS plays from an extensionless URL and surfaces an unavailable manifest', async ({ page }) => {
   await fixture(page);
   const playlistFile = join(directory, 'fixture.m3u8');
@@ -223,6 +246,35 @@ test('a late media response from the previous profile cannot reopen playback', a
   await expect(page.getByRole('navigation')).toBeVisible();
 });
 
+test('resumed streams keep source time and keyboard seeking preserves pause and playback ownership', async ({ page }) => {
+  const progress = await fixture(page);
+  const requests: URLSearchParams[] = [];
+  await page.route('**/api/v1/playback?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    requests.push(query);
+    const ticks = Number(query.get('startTimeTicks') || 0);
+    return route.fulfill({ json: { streamUrl: `/fixture.webm?start=${ticks}`, isTranscoding: true,
+      durationSeconds: 120, contentType: 'video/webm', startTimeTicks: ticks } });
+  });
+  await page.goto('/?watch=series');
+  const player = page.locator('[data-playback-state]');
+  await expect(player).toHaveAttribute('data-playback-state', 'playing');
+  await expect.poll(() => page.locator('video').first().evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(3);
+  await page.keyboard.press('k');
+  await expect(player).toHaveAttribute('data-playback-state', 'paused');
+  const seek = page.getByRole('slider', { name: 'Seek time' });
+  await seek.focus();
+  await seek.press('Home');
+  await expect.poll(() => requests.some(query => query.get('startTimeTicks') === '0')).toBe(true);
+  await expect(player).toHaveAttribute('data-playback-state', 'paused');
+  expect(requests[0].get('startTimeTicks')).toBe('100000000');
+  const owner = requests[0].get('playbackSessionId');
+  expect(owner).toBeTruthy();
+  expect(requests.every(query => query.get('playbackSessionId') === owner)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => progress.some(value => value.isStopped === true && value.playbackSessionId === owner)).toBe(true);
+});
+
 
 test('selected web subtitles recover after media track resets and Off stays off', async ({ page }) => {
   await fixture(page);
@@ -265,4 +317,43 @@ test('web captions render when native text tracks provide no cues', async ({ pag
   await page.keyboard.press('c');
   await page.getByRole('button', { name: 'Off', exact: true }).click();
   await expect(page.getByText('Test captions', { exact: true })).toHaveCount(0);
+});
+
+
+test('absolute protected subtitle URLs load through the web origin without a cross-origin fetch', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/api/v1/subtitles**', route => route.fulfill({ json: { subtitles: [{
+    id: 'english', index: 0, title: 'English', language: 'en',
+    src: 'http://subtitle-origin.invalid/api/mobile/v1/parental-resource?ticket=fixture-signed-ticket',
+  }] } }));
+  const origins: string[] = [];
+  await page.route('**/api/mobile/v1/parental-resource?ticket=fixture-signed-ticket', route => {
+    origins.push(new URL(route.request().url()).origin);
+    return route.fulfill({ contentType: 'text/vtt', body: 'WEBVTT\n\n00:00:00.000 --> 00:01:00.000\nProtected captions\n' });
+  });
+  await page.goto('/?watch=series');
+  await expect(page.locator('[data-playback-state]')).toHaveAttribute('data-playback-state', 'playing');
+  await page.keyboard.press('c');
+  await page.getByRole('button', { name: 'English', exact: true }).click();
+  await expect(page.getByText('Protected captions', { exact: true })).toBeVisible();
+  expect(origins.length).toBeGreaterThan(0);
+  expect(origins.every(origin => origin === new URL(page.url()).origin)).toBe(true);
+});
+
+
+test('subtitle menu exposes readable text choices and excludes burn-in tracks', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/api/v1/subtitles**', route => route.fulfill({ json: { subtitles: [
+    {id:'english',index:0,title:'Sub Eng Full',language:'eng',src:'/fixture.vtt'},
+    {id:'external',index:1,title:'EN (Sidecar)',language:'eng',src:'/fixture.vtt'},
+    {id:'image',index:2,title:'English (Burn-in)',language:'eng',src:'',burnIn:true},
+  ] } }));
+  await page.goto('/?watch=series');
+  await expect(page.locator('[data-playback-state]')).toHaveAttribute('data-playback-state', 'playing');
+  await page.keyboard.press('c');
+  await expect(page.getByRole('button',{name:'English',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'English (External)',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:/burn.in/i})).toHaveCount(0);
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await expect(page.getByText('Test captions',{exact:true})).toBeVisible();
 });

@@ -4,6 +4,15 @@ export function selectCastSubtitles(sdk: { createRequest(ids: number[]): unknown
   sdk.editTracks(sdk.createRequest(index < 0 ? [] : [index + 1]), () => {}, () => {});
 }
 
+/** Keep IDs stable when bitmap tracks are omitted from the receiver's text list. */
+export function castTextTracks<T extends { id: string; src: string; burnIn?: boolean }>(tracks: T[]) {
+  return tracks.flatMap((track, index) => track.burnIn || !track.src ? [] : [{ ...track, castTrackId: index + 1 }]);
+}
+
+export function activeCastSubtitleIds(tracks: Array<{ id: string; src: string; burnIn?: boolean }>, selectedId: string | null): number[] {
+  return castTextTracks(tracks).filter(track => track.id === selectedId).map(track => track.castTrackId);
+}
+
 export const CAST_NAMESPACE = 'urn:x-cast:uk.eckonet.homestream';
 export const DEFAULT_RECEIVER_ID = 'CC1AD845';
 

@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState, type RefObject } from 'react';
 import { apiFetch } from '@/api/client';
+import { browserSubtitleSource } from './subtitle-source';
 import { parseSubtitleCues, subtitleLinesAt, type SubtitleCue } from './subtitle-cues';
 
 /** Caption URLs already use the current stream's offset; match them to the same video clock. */
@@ -19,7 +20,7 @@ export function useSubtitleCues(videoRef: RefObject<HTMLVideoElement | null>, sr
     };
     const events = ['timeupdate', 'seeking', 'seeked', 'loadedmetadata', 'emptied'] as const;
     for (const event of events) video.addEventListener(event, sync);
-    void apiFetch(src, { signal: controller.signal })
+    void apiFetch(browserSubtitleSource(src), { signal: controller.signal })
       .then(response => { if (!response.ok) throw new Error('Subtitle request failed'); return response.text(); })
       .then(vtt => {
         if (controller.signal.aborted) return;

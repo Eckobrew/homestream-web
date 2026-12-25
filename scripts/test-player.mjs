@@ -11,6 +11,15 @@ async function source(name) {
   return import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 }
 const {progressSession}=await source('progress-session');
+const {isTerminalCreditSkip}=await source('skip-segment');
+assert.equal(isTerminalCreditSkip({type:'credits',endSeconds:120},120),true);
+assert.equal(isTerminalCreditSkip({type:'credits',endSeconds:119.5},120),false);
+assert.equal(isTerminalCreditSkip({type:'intro',endSeconds:120},120),false);
+const completed=[];
+const creditsSession=progressSession('credits-episode',()=>80,()=>true,value=>completed.push(value));
+creditsSession.report(true,1200000000);creditsSession.report(true);
+assert.equal(completed.length,1);
+assert.equal(completed[0].positionTicks,1200000000);
 const sent=[];
 const old=progressSession('old-episode',()=>20,()=>false,value=>sent.push(value));
 old.report();old.report(true);old.report();old.report(true);
@@ -22,7 +31,7 @@ const state={stopped:false,error:false,loading:false,buffering:false,playing:tru
 assert.equal(playbackState(state),'playing');
 for(const [property,expected] of [['loading','loading'],['buffering','buffering'],['error','error'],['stopped','stopped']]) assert.equal(playbackState({...state,[property]:true}),expected);
 assert.equal(playbackState({...state,playing:false}),'paused');
-const {castReceiverId,castStartupState,selectCastSubtitles,requestCastCapabilities}=await source('cast');
+const {castTextTracks,activeCastSubtitleIds,castReceiverId,castStartupState,selectCastSubtitles,requestCastCapabilities}=await source('cast');
 const previousReceiver=process.env.NEXT_PUBLIC_CAST_RECEIVER_APP_ID;
 delete process.env.NEXT_PUBLIC_CAST_RECEIVER_APP_ID;
 assert.equal(castReceiverId(),'CC1AD845');
@@ -36,6 +45,12 @@ const selected=[];
 const sdk={createRequest:ids=>ids,editTracks:request=>selected.push(request)};
 selectCastSubtitles(sdk,1);selectCastSubtitles(sdk,-1);
 assert.deepEqual(selected,[[2],[]]);
+const mixedTracks=[{id:'image',src:'',burnIn:true},{id:'english',src:'/captions.vtt'},{id:'missing',src:''},{id:'french',src:'/fr.vtt'}];
+assert.deepEqual(castTextTracks(mixedTracks).map(track=>track.castTrackId),[2,4]);
+assert.deepEqual(activeCastSubtitleIds(mixedTracks,'image'),[]);
+assert.deepEqual(activeCastSubtitleIds(mixedTracks,'french'),[4]);
+assert.deepEqual(activeCastSubtitleIds(mixedTracks,null),[]);
+
 const pending={attempt:2,deadline:30000};
 const castStatus=(attempt,playerState,idleReason)=>({media:{customData:{attempt}},playerState,idleReason});
 assert.equal(castStartupState(pending,castStatus(1,'PLAYING'),500),'pending');

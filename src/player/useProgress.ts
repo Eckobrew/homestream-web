@@ -4,7 +4,7 @@ import { useProfile } from '@/context/ProfileContext';
 import { apiFetch } from '@/api/client';
 import type { MediaItem } from '@/types';
 import { progressSession } from './progress-session';
-export function useProgress(itemId: string | undefined, video: RefObject<HTMLVideoElement | null>, playing: boolean, position?: () => number, observation?: { sessionId: string; recommendation?: MediaItem['recommendation'] }) {
+export function useProgress(itemId: string | undefined, video: RefObject<HTMLVideoElement | null>, playing: boolean, position?: () => number, observation?: { playbackSessionId?: string; sessionId: string; recommendation?: MediaItem['recommendation'] }) {
   const { activeProfile } = useProfile();
   const profileRef = useRef(activeProfile?.id); profileRef.current = activeProfile?.id;
   const observationRef = useRef(observation); observationRef.current = observation;
@@ -24,10 +24,9 @@ export function useProgress(itemId: string | undefined, video: RefObject<HTMLVid
         .catch(() => { if (value.isStopped) navigator.sendBeacon?.('/api/v1/playback/progress', new Blob([body], { type: 'application/json' })); });
     }, observationRef.current);
     session.current = current;
-    const timer = setInterval(() => { if (playingRef.current) current.report(); }, 10000);
+    const timer = setInterval(() => { current.report(); }, 10000);
     const stop = () => {
-      const seconds = positionReaders.current.get(itemId)?.() ?? element?.currentTime ?? 0;
-      if (seconds > 0 || playingRef.current) current.report(true);
+      current.report(true);
     };
     window.addEventListener('pagehide', stop);
     return () => { clearInterval(timer); window.removeEventListener('pagehide', stop); stop(); if (session.current === current) session.current = null; positionReaders.current.delete(itemId); };

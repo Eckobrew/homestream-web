@@ -2,18 +2,23 @@
 import { useEffect, useRef, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react';
 import Hls from 'hls.js';
 type Setter<T> = Dispatch<SetStateAction<T>>;
-export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime,onError,revision}: {
- revision:unknown;url:string;contentType:string;itemId:string|undefined;resumeSeconds:number;videoRef:RefObject<HTMLVideoElement|null>;hlsRef:MutableRefObject<Hls|null>;setIsLoadingStream:Setter<boolean>;setIsPlaying:Setter<boolean>;setCurrentTime:Setter<number>;onError:()=>void;
+export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime,onError,revision,sourceOffset=0}: {
+ sourceOffset?:number;revision:unknown;url:string;contentType:string;itemId:string|undefined;resumeSeconds:number;videoRef:RefObject<HTMLVideoElement|null>;hlsRef:MutableRefObject<Hls|null>;setIsLoadingStream:Setter<boolean>;setIsPlaying:Setter<boolean>;setCurrentTime:Setter<number>;onError:()=>void;
 }) {
  const error = useRef(onError); error.current=onError;
+ const resumePlaying = useRef(true);
+ const previousItem = useRef(itemId);
  useEffect(()=>{
    const video=videoRef.current;if(!url||!video)return;
+   if (previousItem.current !== itemId) { resumePlaying.current = true; previousItem.current = itemId; }
+   const autoplay = resumePlaying.current;
    let disposed=false;let started=false;let failed=false;
    const ready=()=>{
      if(disposed||started||failed)return;started=true;
      const position=Math.max(0,resumeSeconds);
-     if(position>0 && video.currentTime < position){video.currentTime=position;setCurrentTime(position);}
+     if(position>0 && video.currentTime < position){video.currentTime=position;setCurrentTime(position + sourceOffset);}
      setIsLoadingStream(false);
+     if (!autoplay) { setIsPlaying(false); return; }
      void video.play().then(()=>{if(!disposed)setIsPlaying(true);}).catch(()=>{if(!disposed)setIsPlaying(false);});
    };
    const hls=/mpegurl/i.test(contentType)||url.includes('.m3u8');
@@ -36,8 +41,9 @@ export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,
      player.loadSource(url);player.attachMedia(video);
    }else{video.src=url;video.load();}
    return()=>{
+     resumePlaying.current = !video.paused;
      disposed=true;video.removeEventListener('canplay',ready);video.pause();
      hlsRef.current?.destroy();hlsRef.current=null;video.removeAttribute('src');video.load();
    };
- },[url,contentType,itemId,resumeSeconds,revision,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime]);
+ },[url,contentType,itemId,resumeSeconds,revision,sourceOffset,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime]);
 }
