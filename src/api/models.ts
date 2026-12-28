@@ -100,6 +100,15 @@ export interface MediaItem {
   rating?: string; // e.g. "TV-MA", "PG-13"
   matchPercentage?: number; // e.g. 98
   communityRating?: number; // e.g. 8.6
+  vibes?: string[];
+  pacing?: string;
+  mood?: string;
+  cognitiveLoad?: 'light' | 'medium' | 'heavy';
+  endingType?: string;
+  aiHook?: string;
+  aiReason?: string;
+  aiRecap?: { upToLabel: string; summary: string };
+  hasRecapAvailable?: boolean;
   durationMinutes?: number;
   genres: string[];
   seasonsCount?: number;
@@ -217,6 +226,9 @@ export interface BookItem {
   formats: string[];
   readable: boolean;
   requestStatus?: string;
+  moods?: string[];
+  pacing?: string;
+  moodMatchReason?: string;
 }
 export interface BookRequestItem {
   foreignBookId: string;
@@ -248,6 +260,8 @@ export interface MusicAlbum {
   isDownloaded?: boolean;
   requested: boolean;
   trackCount?: number;
+  moods?: string[];
+  energy?: string;
 }
 export interface MusicTrack {
   id: string;
@@ -260,12 +274,12 @@ export interface MusicTrack {
   streamUrl: string;
   coverUrl?: string;
 }
-export interface BooksResponse { configured: boolean; books: BookItem[]; total: number; requests: BookRequestItem[]; }
+export interface BooksResponse { configured: boolean; books: BookItem[]; total: number; requests: BookRequestItem[]; moodRecommendations?: BookItem[]; }
 export interface BookSearchResponse { books: BookItem[]; }
 export interface BookDetailResponse { book: BookItem; progress: BookProgress | null; }
 export interface BookQueueItem { id: string; bookId?: string; title: string; status: string; progress: number; timeLeft?: string; error?: string; }
 export interface BookQueueResponse { queue: BookQueueItem[]; }
-export interface MusicResponse { configured: boolean; albums: MusicAlbum[]; total: number; }
+export interface MusicResponse { configured: boolean; albums: MusicAlbum[]; total: number; availableMoods?: string[]; }
 export interface MusicAlbumResponse { album: MusicAlbum; tracks: MusicTrack[]; }
 
 export interface PlaylistTrack {
@@ -406,6 +420,8 @@ export interface YouTubeDownloadItem {
   errorMessage?: string;
   createdAt: string;
   completedAt?: string;
+  aiOneLiner?: string;
+  aiSummary?: string[];
 }
 
 export interface YouTubeQueueResponse {
@@ -421,6 +437,8 @@ export interface YouTubeArchiveItem {
   thumbnailUrl?: string;
   modifiedAt: string;
   streamUrl: string;
+  aiOneLiner?: string;
+  aiSummary?: string[];
 }
 
 export interface YouTubeArchiveResponse {
@@ -457,6 +475,8 @@ export interface AdminTorrentItem {
   addedOn?: number;
   savePath?: string;
   contentPath?: string;
+  aiExplanation?: string;
+  aiSuggestion?: string;
 }
 
 export interface AdminSystemDownloadItem {
@@ -474,6 +494,8 @@ export interface AdminSystemDownloadItem {
   requestedBy?: string;
   createdAt?: string;
   meta?: Record<string, string | number | undefined>;
+  aiExplanation?: string;
+  aiSuggestion?: string;
 }
 
 export interface AdminDownloadManagerResponse {

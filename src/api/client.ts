@@ -12,7 +12,7 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     const hour = new Date().getHours();
     headers.set('x-homestream-context', JSON.stringify({
       period: hour < 6 ? 'night' : hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening',
-      device: /TV|Tizen|webOS|CrKey/i.test(navigator.userAgent) ? 'tv' : window.matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop',
+      device: /TV|Tizen|webOS|CrKey/i.test(navigator.userAgent) ? 'tv' : window.matchMedia?.('(pointer: coarse)')?.matches ? 'mobile' : 'desktop',
       language: navigator.language || 'en',
     }));
   }

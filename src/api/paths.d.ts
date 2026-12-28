@@ -1131,6 +1131,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/youtube/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Signed web session, authorized setup/webhook bearer credential, or trusted local access. Remote sessions are bound to their HomeStream account. */
+        post: operations["web_post_youtube_summary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/youtube/stream-local": {
         parameters: {
             query?: never;
@@ -2368,6 +2385,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mobile/v1/youtube/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Bearer household token, paired device credential, or signed mobile session. Profile policy is enforced on the server. */
+        post: operations["mobile_post_youtube_summary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mobile/v1/youtube/stream-local": {
         parameters: {
             query?: never;
@@ -2891,6 +2925,19 @@ export interface components {
             rating?: string;
             matchPercentage?: number;
             communityRating?: number;
+            vibes?: string[];
+            pacing?: string;
+            mood?: string;
+            /** @enum {string} */
+            cognitiveLoad?: "heavy" | "light" | "medium";
+            endingType?: string;
+            aiHook?: string;
+            aiReason?: string;
+            aiRecap?: {
+                upToLabel: string;
+                summary: string;
+            };
+            hasRecapAvailable?: boolean;
             durationMinutes?: number;
             genres: string[];
             seasonsCount?: number;
@@ -3121,6 +3168,8 @@ export interface components {
             isDownloaded?: boolean;
             requested: boolean;
             trackCount?: number;
+            moods?: string[];
+            energy?: string;
         };
         MusicTrack: {
             id: string;
@@ -3137,6 +3186,7 @@ export interface components {
             configured: boolean;
             albums: components["schemas"]["MusicAlbum"][];
             total: number;
+            availableMoods?: string[];
         };
         MusicAlbumResponse: {
             album: components["schemas"]["MusicAlbum"];
@@ -3158,6 +3208,9 @@ export interface components {
             formats: string[];
             readable: boolean;
             requestStatus?: string;
+            moods?: string[];
+            pacing?: string;
+            moodMatchReason?: string;
         };
         BookRequestItem: {
             foreignBookId: string;
@@ -3182,6 +3235,7 @@ export interface components {
             books: components["schemas"]["BookItem"][];
             total: number;
             requests: components["schemas"]["BookRequestItem"][];
+            moodRecommendations?: components["schemas"]["BookItem"][];
         };
         BookSearchResponse: {
             books: components["schemas"]["BookItem"][];
@@ -3314,6 +3368,8 @@ export interface components {
             errorMessage?: string;
             createdAt: string;
             completedAt?: string;
+            aiOneLiner?: string;
+            aiSummary?: string[];
         };
         YouTubeQueueResponse: {
             queue: components["schemas"]["YouTubeDownloadItem"][];
@@ -3327,6 +3383,8 @@ export interface components {
             thumbnailUrl?: string;
             modifiedAt: string;
             streamUrl: string;
+            aiOneLiner?: string;
+            aiSummary?: string[];
         };
         YouTubeArchiveResponse: {
             items: components["schemas"]["YouTubeArchiveItem"][];
@@ -5494,6 +5552,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 type?: "movie" | "tv";
+                recap?: "0" | "1";
             };
             header?: never;
             path: {
@@ -8276,7 +8335,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "pause" | "resume" | "delete" | "add" | "sequential" | "file-priority" | "set-category" | "recheck" | "cancel-system";
+                    action: "pause" | "resume" | "delete" | "add" | "sequential" | "file-priority" | "set-category" | "recheck" | "cancel-system" | "explain";
                     hash?: string;
                     hashes?: string;
                     deleteFiles?: boolean;
@@ -8288,6 +8347,13 @@ export interface operations {
                     priority?: number;
                     id?: string;
                     queueId?: string;
+                    source?: string;
+                    title?: string;
+                    state?: string;
+                    status?: string;
+                    error?: string;
+                    seeds?: number;
+                    leechers?: number;
                 } & {
                     [key: string]: unknown;
                 };
@@ -8308,6 +8374,8 @@ export interface operations {
                     "application/json": {
                         success?: boolean;
                         message?: string;
+                        explanation?: string;
+                        suggestion?: string;
                     } & {
                         [key: string]: unknown;
                     };
@@ -8485,7 +8553,7 @@ export interface operations {
                 maxWidth?: string;
                 maxHeight?: string;
                 tmdbId?: string;
-                type?: string;
+                type?: "movie" | "tv";
                 season?: string;
                 episode?: string;
                 title?: string;
@@ -12951,6 +13019,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 q?: string;
+                mood?: string;
                 offset?: string;
             };
             header?: never;
@@ -15056,6 +15125,7 @@ export interface operations {
                 "application/json": {
                     name: string;
                     description?: string;
+                    moodPrompt?: string;
                 } & {
                     [key: string]: unknown;
                 };
@@ -15078,6 +15148,7 @@ export interface operations {
                         playlist?: {
                             [key: string]: unknown;
                         };
+                        tracksAdded?: number;
                     } & {
                         [key: string]: unknown;
                     };
@@ -21166,6 +21237,206 @@ export interface operations {
             };
         };
     };
+    web_post_youtube_summary: {
+        parameters: {
+            query?: {
+                userId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    videoId: string;
+                    title: string;
+                    channelName?: string;
+                    description?: string;
+                    filePath?: string;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        success?: boolean;
+                        videoId?: string;
+                        oneLiner?: string;
+                        bullets?: string[];
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Policy denied or parent PIN required */
+            403: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Rate limit reached */
+            429: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Internal failure */
+            500: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Upstream rejected request */
+            502: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Service unavailable or conversion capacity reached */
+            503: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     web_get_youtube_stream_local: {
         parameters: {
             query: {
@@ -22727,17 +22998,19 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
+                "application/json": ({
                     deviceId: string;
-                    mediaUrl: string;
+                    contentUrl?: string;
+                    mediaUrl?: string;
                     contentType?: string;
                     title?: string;
                     subtitle?: string;
                     artworkUrl?: string;
+                    currentTime?: number;
                     startPositionSeconds?: number;
                 } & {
                     [key: string]: unknown;
-                };
+                }) | unknown | unknown;
             };
         };
         responses: {
@@ -22925,8 +23198,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    deviceId: string;
-                    action: string;
+                    deviceId?: string;
+                    /** @enum {string} */
+                    action: "play" | "pause" | "seek" | "volume" | "mute" | "stop";
+                    value?: number | boolean;
                     positionSeconds?: number;
                     volume?: number;
                     muted?: boolean;
@@ -23113,6 +23388,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 metrics?: "true" | "false";
+                togetherWith?: string;
             };
             header?: never;
             path?: never;
@@ -26618,6 +26894,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 type?: "movie" | "tv";
+                recap?: "0" | "1";
             };
             header?: never;
             path: {
@@ -28995,7 +29272,7 @@ export interface operations {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    action: "pause" | "resume" | "delete" | "add" | "sequential" | "file-priority" | "set-category" | "recheck" | "cancel-system";
+                    action: "pause" | "resume" | "delete" | "add" | "sequential" | "file-priority" | "set-category" | "recheck" | "cancel-system" | "explain";
                     hash?: string;
                     hashes?: string;
                     deleteFiles?: boolean;
@@ -29007,6 +29284,13 @@ export interface operations {
                     priority?: number;
                     id?: string;
                     queueId?: string;
+                    source?: string;
+                    title?: string;
+                    state?: string;
+                    status?: string;
+                    error?: string;
+                    seeds?: number;
+                    leechers?: number;
                 } & {
                     [key: string]: unknown;
                 };
@@ -29027,6 +29311,8 @@ export interface operations {
                     "application/json": {
                         success?: boolean;
                         message?: string;
+                        explanation?: string;
+                        suggestion?: string;
                     } & {
                         [key: string]: unknown;
                     };
@@ -29204,7 +29490,7 @@ export interface operations {
                 maxWidth?: string;
                 maxHeight?: string;
                 tmdbId?: string;
-                type?: string;
+                type?: "movie" | "tv";
                 season?: string;
                 episode?: string;
                 title?: string;
@@ -32463,6 +32749,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 q?: string;
+                mood?: string;
                 offset?: string;
             };
             header?: never;
@@ -34568,6 +34855,7 @@ export interface operations {
                 "application/json": {
                     name: string;
                     description?: string;
+                    moodPrompt?: string;
                 } & {
                     [key: string]: unknown;
                 };
@@ -34590,6 +34878,7 @@ export interface operations {
                         playlist?: {
                             [key: string]: unknown;
                         };
+                        tracksAdded?: number;
                     } & {
                         [key: string]: unknown;
                     };
@@ -40678,6 +40967,206 @@ export interface operations {
             };
         };
     };
+    mobile_post_youtube_summary: {
+        parameters: {
+            query?: {
+                userId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    videoId: string;
+                    title: string;
+                    channelName?: string;
+                    description?: string;
+                    filePath?: string;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        success?: boolean;
+                        videoId?: string;
+                        oneLiner?: string;
+                        bullets?: string[];
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Policy denied or parent PIN required */
+            403: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Rate limit reached */
+            429: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Internal failure */
+            500: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Upstream rejected request */
+            502: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Service unavailable or conversion capacity reached */
+            503: {
+                headers: {
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    "X-HomeStream-Profile"?: string;
+                    "X-HomeStream-Policy"?: string;
+                    "X-HomeStream-Kids"?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        pinRequired?: boolean;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     mobile_get_youtube_stream_local: {
         parameters: {
             query: {
@@ -41862,6 +42351,7 @@ export interface operations {
             query?: {
                 userId?: string;
                 metrics?: "true" | "false";
+                togetherWith?: string;
             };
             header?: never;
             path?: never;
