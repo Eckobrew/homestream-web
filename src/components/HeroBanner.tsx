@@ -40,7 +40,21 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }, []);
   const currentItem = items[currentIndex] || items[0];
   useEffect(() => {
-    setInMyList(false);
+    let active = true;
+    const sync = () => {
+      if (!currentItem?.id) { setInMyList(false); return; }
+      apiFetch('/api/watchlist')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && Array.isArray(data?.items)) {
+            setInMyList(data.items.some((w: { itemId: string }) => w.itemId === currentItem.id));
+          }
+        })
+        .catch(() => {});
+    };
+    sync();
+    window.addEventListener('homestream-watchlist-updated', sync);
+    return () => { active = false; window.removeEventListener('homestream-watchlist-updated', sync); };
   }, [currentItem?.id]);
   const hasResume = Boolean(
     (currentItem?.playbackPositionTicks && currentItem.playbackPositionTicks > 0) ||
@@ -55,7 +69,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   // Auto-cycle through items every 9 seconds
   useEffect(() => {
-    if (!items || items.length <= 1 || isHovering || !heroVisible || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!items || items.length <= 1 || isHovering || !heroVisible || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
 
     const interval = setInterval(() => {
       setCurrentIndex((prev) => (prev + 1) % items.length);
@@ -71,8 +85,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   useEffect(() => {
     setShowVideo(false);
     setHeroTrailerKey(null);
-    if (!currentItem || !heroVisible || !window.matchMedia('(hover: hover) and (pointer: fine)').matches
-      || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!currentItem || !heroVisible || !window.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches
+      || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
 
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -202,7 +216,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         </h1>
 
         {/* Metadata Row */}
-        <div className="flex items-center space-x-3 text-sm font-semibold text-gray-200 pointer-events-auto">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-semibold text-gray-200 pointer-events-auto">
+          {typeof currentItem.matchPercentage === 'number' && currentItem.matchPercentage > 0 ? (
+            <span className="text-emerald-400 font-bold">{currentItem.matchPercentage}% Match</span>
+          ) : null}
           {currentItem.communityRating ? <span className="text-emerald-400">{currentItem.communityRating.toFixed(1)}/10</span> : null}
           {currentItem.year && <span>{currentItem.year}</span>}
           {currentItem.rating && <span className="border border-gray-400/60 px-1 py-0.2 text-xs rounded text-gray-300 font-normal">{currentItem.rating}</span>}
@@ -233,6 +250,24 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             </span>
           )}
         </div>
+
+        {/* AI Blurb & Hook */}
+        {currentItem.aiReason && (
+          <p
+            key={`reason-${currentItem.id}`}
+            className="text-xs md:text-sm font-medium text-emerald-300/95 drop-shadow max-w-xl animate-fade-in pointer-events-auto"
+          >
+            {currentItem.aiReason}
+          </p>
+        )}
+        {currentItem.aiHook && (
+          <p
+            key={`hook-${currentItem.id}`}
+            className="text-xs md:text-sm italic text-sky-200/90 drop-shadow max-w-xl animate-fade-in pointer-events-auto"
+          >
+            {currentItem.aiHook}
+          </p>
+        )}
 
         {/* Overview */}
         <p
@@ -270,11 +305,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
           {/* Restart Button when item has saved progress */}
           {hasResume && (
             <button
-              onClick={() => {
+              onClick={async () => {
                 const restartItem = { ...currentItem, playbackPositionTicks: 0, progressPercent: 0 };
                 const targetId = restartItem.playableEpisodeId || (restartItem.type !== 'Series' ? restartItem.id : undefined);
                 if (targetId) {
-                  apiFetch('/api/playback/progress', {
+                  await apiFetch('/api/playback/progress', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ itemId: targetId, positionTicks: 0, isPaused: false }),
@@ -305,8 +340,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               const nextState = !inMyList;
               setInMyList(nextState);
               try {
+                let res: Response;
                 if (nextState) {
-                  await apiFetch('/api/watchlist', {
+                  res = await apiFetch('/api/watchlist', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -318,7 +354,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                     }),
                   });
                 } else {
-                  await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(currentItem.id)}`, { method: 'DELETE' });
+                  res = await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(currentItem.id)}`, { method: 'DELETE' });
+                }
+                if (!res.ok) {
+                  setInMyList(!nextState);
+                  return;
                 }
                 window.dispatchEvent(new Event('homestream-watchlist-updated'));
               } catch {
@@ -346,9 +386,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
             </button>
           )}
-          <div className="bg-neutral-800/80 border-l-4 border-red-600 px-3 py-1 text-xs font-semibold text-gray-200">
-            {currentItem.rating || 'TV-MA'}
-          </div>
+          {currentItem.rating && (
+            <div className="bg-neutral-800/80 border-l-4 border-red-600 px-3 py-1 text-xs font-semibold text-gray-200">
+              {currentItem.rating}
+            </div>
+          )}
         </div>
 
         {/* 5 Carousel Indicators */}

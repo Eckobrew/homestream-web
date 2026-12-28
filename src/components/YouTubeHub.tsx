@@ -91,6 +91,8 @@ export interface YouTubeArchiveItem {
   thumbnailUrl?: string;
   modifiedAt: string;
   streamUrl: string;
+  aiOneLiner?: string;
+  aiSummary?: string[];
 }
 
 export interface YouTubeContinueItem {
@@ -223,6 +225,7 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
 
   // Archive State
   const [archiveItems, setArchiveItems] = useState<YouTubeArchiveItem[]>([]);
+  const [summarizingId, setSummarizingId] = useState<string | null>(null);
 
   // YouTube Account Auth State
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -233,106 +236,131 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
 
   // Toast / feedback message
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 4000);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
+
+  const homeAbortRef = useRef<AbortController | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    homeAbortRef.current?.abort();
+    searchAbortRef.current?.abort();
   }, []);
 
   // Fetch Auth Status
-  const loadAuthStatus = useCallback(async () => {
+  const loadAuthStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await apiFetch(`/api/youtube/auth?profileId=${encodeURIComponent(profileId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setAuthStatus(data);
+      const res = await apiFetch(`/api/youtube/auth?profileId=${encodeURIComponent(profileId)}`, { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) setAuthStatus(data);
       }
     } catch {}
   }, [profileId]);
 
   // Fetch Continue Watching
-  const loadContinueWatching = useCallback(async () => {
+  const loadContinueWatching = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await apiFetch(`/api/youtube/continue-watching?profileId=${encodeURIComponent(profileId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setContinueWatching(data.items || []);
+      const res = await apiFetch(`/api/youtube/continue-watching?profileId=${encodeURIComponent(profileId)}`, { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) setContinueWatching(data.items || []);
       }
     } catch {}
   }, [profileId]);
 
   // Fetch Recommendations & Media Sections
-  const loadHomeRecommendations = useCallback(async () => {
+  const loadHomeRecommendations = useCallback(async (signal?: AbortSignal) => {
     setIsLoadingHome(true);
     try {
-      const res = await apiFetch(`/api/youtube/recommendations?profileId=${encodeURIComponent(profileId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setHeroVideo(data.hero || null);
-        setSections(data.sections || []);
+      const res = await apiFetch(`/api/youtube/recommendations?profileId=${encodeURIComponent(profileId)}`, { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) {
+          setHeroVideo(data.hero || null);
+          setSections(data.sections || []);
+        }
       }
     } catch (err) {
-      console.error('Failed fetching YouTube recommendations:', err);
+      if (!signal?.aborted) console.error('Failed fetching YouTube recommendations:', err);
     } finally {
-      setIsLoadingHome(false);
+      if (!signal?.aborted) setIsLoadingHome(false);
     }
   }, [profileId]);
 
   // Fetch Subscriptions
-  const loadSubscriptions = useCallback(async () => {
+  const loadSubscriptions = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await apiFetch('/api/youtube/subscriptions');
-      if (res.ok) {
-        const data = await res.json();
-        setSubscriptions(data.subscriptions || []);
+      const res = await apiFetch('/api/youtube/subscriptions', { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) setSubscriptions(data.subscriptions || []);
       }
     } catch (err) {
-      console.error('Failed fetching subscriptions:', err);
+      if (!signal?.aborted) console.error('Failed fetching subscriptions:', err);
     }
   }, []);
 
   // Fetch Download Queue
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await apiFetch('/api/youtube/queue');
-      if (res.ok) {
-        const data = await res.json();
-        setDownloadQueue(data.queue || []);
+      const res = await apiFetch('/api/youtube/queue', { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) setDownloadQueue(data.queue || []);
       }
     } catch {}
   }, []);
 
   // Fetch Archive
-  const loadArchive = useCallback(async () => {
+  const loadArchive = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await apiFetch('/api/youtube/archive');
-      if (res.ok) {
-        const data = await res.json();
-        setArchiveItems(data.items || []);
+      const res = await apiFetch('/api/youtube/archive', { signal });
+      if (res.ok && !signal?.aborted) {
+        const data = await res.json().catch(() => null);
+        if (data && !signal?.aborted) setArchiveItems(data.items || []);
       }
     } catch {}
   }, []);
 
   // Initial load
   useEffect(() => {
-    loadAuthStatus();
-    loadContinueWatching();
-    loadHomeRecommendations();
-    loadSubscriptions();
-    loadQueue();
-    loadArchive();
+    homeAbortRef.current?.abort();
+    const controller = new AbortController();
+    homeAbortRef.current = controller;
+    void loadAuthStatus(controller.signal);
+    void loadContinueWatching(controller.signal);
+    void loadHomeRecommendations(controller.signal);
+    void loadSubscriptions(controller.signal);
+    void loadQueue(controller.signal);
+    void loadArchive(controller.signal);
+    return () => { controller.abort(); };
   }, [loadAuthStatus, loadContinueWatching, loadHomeRecommendations, loadSubscriptions, loadQueue, loadArchive]);
 
   // Periodic polling for queue & continue watching
   useEffect(() => {
     const hasActive = downloadQueue.some((q) => q.status === 'downloading' || q.status === 'queued');
+    const controller = new AbortController();
     const interval = setInterval(() => {
-      loadQueue();
+      void loadQueue(controller.signal);
       if (hasActive) {
-        loadArchive();
+        void loadArchive(controller.signal);
       }
     }, hasActive ? 3000 : 12000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
   }, [downloadQueue, loadQueue, loadArchive]);
 
   // Search Handler
@@ -340,19 +368,26 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
     if (e) e.preventDefault();
     if (!searchQuery.trim()) return;
 
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setCurrentView('search');
     setIsSearching(true);
     try {
-      const res = await apiFetch(`/api/youtube/search?q=${encodeURIComponent(searchQuery.trim())}`);
-      if (res.ok) {
-        const data = await res.json();
-        setSearchResults(data.results || []);
+      const res = await apiFetch(`/api/youtube/search?q=${encodeURIComponent(searchQuery.trim())}`, { signal: controller.signal });
+      if (!res.ok) {
+        if (!controller.signal.aborted) showToast('Search failed. Please try again.');
+        return;
       }
+      const data = await res.json().catch(() => ({}));
+      if (!controller.signal.aborted) setSearchResults(data.results || []);
     } catch (err) {
-      console.error('Failed YouTube search:', err);
-      showToast('Search failed. Please try again.');
+      if (!controller.signal.aborted) {
+        console.error('Failed YouTube search:', err);
+        showToast('Search failed. Please try again.');
+      }
     } finally {
-      setIsSearching(false);
+      if (!controller.signal.aborted) setIsSearching(false);
     }
   };
 
@@ -436,10 +471,16 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
   const handleDismissContinue = async (e: React.MouseEvent, videoId: string) => {
     e.stopPropagation();
     try {
-      await apiFetch(`/api/youtube/progress?videoId=${encodeURIComponent(videoId)}&profileId=${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/youtube/progress?videoId=${encodeURIComponent(videoId)}&profileId=${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        showToast('Failed to remove from continue watching');
+        return;
+      }
       setContinueWatching((prev) => prev.filter((p) => p.videoId !== videoId));
       showToast('Removed from continue watching');
-    } catch {}
+    } catch {
+      showToast('Failed to remove from continue watching');
+    }
   };
 
   // Play from Archive (local NAS storage)
@@ -512,7 +553,8 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
         loadAuthStatus();
         loadHomeRecommendations();
       } else {
-        showToast('Failed saving YouTube account credentials.');
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Failed saving YouTube account credentials.');
       }
     } catch {
       showToast('Failed connecting YouTube account.');
@@ -524,7 +566,11 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
   // Disconnect YouTube Auth
   const handleDisconnectAuth = async () => {
     try {
-      await apiFetch(`/api/youtube/auth?profileId=${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/youtube/auth?profileId=${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        showToast('Failed to disconnect YouTube account.');
+        return;
+      }
       setAuthStatus({ connected: false });
       showToast('YouTube account disconnected.');
       setIsAuthModalOpen(false);
@@ -1328,7 +1374,7 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
               <div>
                 <h3 className="text-xl font-bold tracking-tight">Saved NAS Archive</h3>
                 <p className="text-xs text-neutral-400 mt-1">
-                  Stored directly on /mnt/pve/nas-youtube for instant local playback.
+                  Stored directly in your configured YouTube archive folder for instant local playback.
                 </p>
               </div>
             </div>
@@ -1359,11 +1405,54 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
                         {formatBytes(item.fileSize)}
                       </div>
                     </div>
-                    <div className="p-3">
+                    <div className="p-3 space-y-1.5">
                       <h4 className="text-xs font-semibold text-white line-clamp-2 leading-tight">
                         {item.title}
                       </h4>
-                      <p className="text-[11px] text-neutral-400 mt-1 truncate">{item.channelName}</p>
+                      <p className="text-[11px] text-neutral-400 truncate">{item.channelName}</p>
+                      {item.aiOneLiner ? (
+                        <div className="pt-1 border-t border-neutral-800/80 space-y-1">
+                          <p className="text-[11px] text-emerald-300 leading-snug">{item.aiOneLiner}</p>
+                          {item.aiSummary && item.aiSummary.length > 0 && (
+                            <ul className="list-disc pl-3.5 text-[10px] text-neutral-400 space-y-0.5">
+                              {item.aiSummary.slice(0, 3).map((b, idx) => (
+                                <li key={idx}>{b}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={summarizingId === item.id}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            setSummarizingId(item.id);
+                            try {
+                              const res = await apiFetch('/api/youtube/summary', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  videoId: item.id,
+                                  title: item.title,
+                                  channelName: item.channelName,
+                                  filePath: item.filePath,
+                                }),
+                              });
+                              if (res.ok) {
+                                const d = await res.json();
+                                setArchiveItems(prev => prev.map(a => a.id === item.id ? { ...a, aiOneLiner: d.oneLiner, aiSummary: d.bullets } : a));
+                              }
+                            } finally {
+                              setSummarizingId(null);
+                            }
+                          }}
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-[10px] font-semibold text-neutral-200 disabled:opacity-50"
+                        >
+                          <Sparkles size={10} className="text-amber-400" />
+                          <span>{summarizingId === item.id ? 'Summarizing…' : 'TL;DR'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1421,7 +1510,7 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({ onPlay, onBackToHome, ac
                     type="text"
                     value={accountNameInput}
                     onChange={(e) => setAccountNameInput(e.target.value)}
-                    placeholder="e.g. Nathan Willems"
+                    placeholder="e.g. Personal Account"
                     className="w-full bg-neutral-950 border border-neutral-700 rounded-lg px-3.5 py-2 text-sm text-white focus:outline-none focus:border-red-500"
                   />
                 </div>

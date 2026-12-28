@@ -31,6 +31,10 @@ export const MediaCard = React.memo<MediaCardProps>(({
   isLast = false,
 }) => {
   const [presentation, setPresentation] = useState<Presentation | null>(null);
+  const top10Src = cardArtwork(presentation?.posterUrl || item.posterUrl || item.backdropUrl);
+  const cardSrc = cardArtwork(presentation?.backdropUrl || item.backdropUrl || item.posterUrl);
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => { setImgFailed(false); }, [top10Src, cardSrc]);
   const onPlay = (target: MediaItem) => { trackRecommendation(item, 'attempt', rowId, rankNumber ? presentation?.posterArtwork : presentation?.backdropArtwork); playAction(target); };
   const onOpenModal = (target: MediaItem) => { trackRecommendation(item, 'detail', rowId, rankNumber ? presentation?.posterArtwork : presentation?.backdropArtwork); openAction(target); };
   const [isHovered, setIsHovered] = useState(false);
@@ -84,7 +88,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
 
   // Smooth hover intent delay & preview trigger
   const handleMouseEnter = () => {
-    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (!window.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches) return;
     // Dynamically calculate bounded positioning so hover card NEVER gets clipped by parent container edges
     if (cardRef.current) {
       const cardRect = cardRef.current.getBoundingClientRect();
@@ -205,13 +209,20 @@ export const MediaCard = React.memo<MediaCardProps>(({
             onClick={() => onOpenModal(item)}
             className="w-32 sm:w-36 md:w-44 aspect-[2/3] rounded overflow-hidden relative shadow-lg group-hover:scale-105 transition-transform duration-300 bg-neutral-900"
           >
-            <img
-              src={cardArtwork(presentation?.posterUrl || item.posterUrl || item.backdropUrl)}
-              alt={item.title}
-              className="w-full h-full object-cover"
-              loading="lazy"
-              decoding="async"
-            />
+            {top10Src && !imgFailed ? (
+              <img
+                src={top10Src}
+                alt={item.title}
+                onError={() => setImgFailed(true)}
+                className="w-full h-full object-cover"
+                loading="lazy"
+                decoding="async"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center p-3 text-center">
+                <span className="text-xs font-semibold text-neutral-300 line-clamp-3">{item.title}</span>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -222,13 +233,20 @@ export const MediaCard = React.memo<MediaCardProps>(({
           onClick={() => onOpenModal(item)}
           className="w-48 sm:w-56 md:w-64 aspect-video rounded overflow-hidden relative shadow-md bg-neutral-900 group-hover:scale-105 transition-transform duration-300"
         >
-          <img
-            src={cardArtwork(presentation?.backdropUrl || item.backdropUrl || item.posterUrl)}
-            alt={item.title}
-            className="w-full h-full object-cover"
-            loading="lazy"
+          {cardSrc && !imgFailed ? (
+            <img
+              src={cardSrc}
+              alt={item.title}
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover"
+              loading="lazy"
               decoding="async"
-          />
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center p-3 text-center">
+              <span className="text-xs font-semibold text-neutral-300 line-clamp-2">{item.title}</span>
+            </div>
+          )}
 
           {/* Continue Watching Progress Bar */}
           {typeof item.progressPercent === 'number' && item.progressPercent > 0 && (
@@ -313,13 +331,20 @@ export const MediaCard = React.memo<MediaCardProps>(({
             className="relative aspect-video w-full bg-neutral-900 cursor-pointer overflow-hidden group/preview"
           >
             {/* Poster / Backdrop Image */}
-            <img
-              src={cardArtwork(presentation?.backdropUrl || item.backdropUrl || item.posterUrl)}
-              alt={item.title}
-              className={`w-full h-full object-cover transition-opacity duration-300 ${
-                isPlayingPreview && !libraryPreview && trailerKey ? 'opacity-0' : 'opacity-100'
-              }`}
-            />
+            {cardSrc && !imgFailed ? (
+              <img
+                src={cardSrc}
+                alt={item.title}
+                onError={() => setImgFailed(true)}
+                className={`w-full h-full object-cover transition-opacity duration-300 ${
+                  isPlayingPreview && !libraryPreview && trailerKey ? 'opacity-0' : 'opacity-100'
+                }`}
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex items-center justify-center p-4 text-center">
+                <span className="text-sm font-semibold text-neutral-200 line-clamp-2">{item.title}</span>
+              </div>
+            )}
 
             {isPlayingPreview && libraryPreview && (
               <video key={libraryPreview} src={libraryPreview} autoPlay muted loop playsInline
@@ -429,8 +454,9 @@ export const MediaCard = React.memo<MediaCardProps>(({
                     const nextFav = !isFavorite;
                     setIsFavorite(nextFav);
                     try {
+                      let res: Response;
                       if (nextFav) {
-                        await apiFetch('/api/watchlist', {
+                        res = await apiFetch('/api/watchlist', {
                           method: 'POST',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({
@@ -442,7 +468,11 @@ export const MediaCard = React.memo<MediaCardProps>(({
                           }),
                         });
                       } else {
-                        await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                        res = await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                      }
+                      if (!res.ok) {
+                        setIsFavorite(!nextFav);
+                        return;
                       }
                       window.dispatchEvent(new Event('homestream-watchlist-updated'));
                     } catch {

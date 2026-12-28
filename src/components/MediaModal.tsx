@@ -45,6 +45,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const modalRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const closeRef = useRef(onClose); closeRef.current = onClose;
+  const [activeItem, setActiveItem] = useState<MediaItem | null>(item);
   const [selectedSeasonIndex, setSelectedSeasonIndex] = useState(0);
   const [isFavorite, setIsFavorite] = useState(false);
   const [details, setDetails] = useState<MediaItem | null>(item);
@@ -53,6 +54,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const [trailerKey, setTrailerKey] = useState<string | null>(item?.trailerKey || null);
   const [isPlayingTrailer, setIsPlayingTrailer] = useState(false);
   const [recommendations, setRecommendations] = useState<MediaItem[]>([]);
+  const [loadingRecap, setLoadingRecap] = useState(false);
   const [collections, setCollections] = useState<Array<{ id: string; name: string; itemIds: string[] }>>([]);
   const [creatingCol, setCreatingCol] = useState(false);
   const [newColName, setNewColName] = useState('');
@@ -60,11 +62,17 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const [seriesOverride, setSeriesOverride] = useState<{ audioLang?: string; subtitleLang?: string; subtitleMode?: string }>({});
 
   useEffect(() => {
-    setDetails(item);
+    setActiveItem(item);
+  }, [item]);
+
+  useEffect(() => {
+    setDetails(activeItem);
     setIsPlayingTrailer(false);
     setSelectedSeasonIndex(0);
-    setTrailerKey(item?.trailerKey || null);
-    if (!item) return;
+    setTrailerKey(activeItem?.trailerKey || null);
+    setActionError('');
+    setRequestedEpIds(new Set());
+    if (!activeItem) return;
 
     const controller = new AbortController();
     setRecommendations([]);
@@ -74,7 +82,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       .then((data) => {
         if (controller.signal.aborted) return;
         if (Array.isArray(data?.items)) {
-          setIsFavorite(data.items.some((w: { itemId: string }) => w.itemId === item.id));
+          setIsFavorite(data.items.some((w: { itemId: string }) => w.itemId === activeItem.id));
         }
       })
       .catch(() => {});
@@ -85,11 +93,11 @@ export const MediaModal: React.FC<MediaModalProps> = ({
         if (Array.isArray(data?.collections)) setCollections(data.collections);
       })
       .catch(() => {});
-    if (item.type === 'Series') {
-      apiFetch(`/api/profile-prefs?seriesId=${encodeURIComponent(item.id)}`, { signal: controller.signal })
+    if (activeItem.type === 'Series') {
+      apiFetch(`/api/profile-prefs?seriesId=${encodeURIComponent(activeItem.id)}`, { signal: controller.signal })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-        if (controller.signal.aborted) return;
+          if (controller.signal.aborted) return;
           if (data?.seriesOverride) setSeriesOverride(data.seriesOverride);
           else setSeriesOverride({});
         })
@@ -99,8 +107,8 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     }
 
     // 1. Fetch full details & seasons
-    const type = item.type === 'Series' ? 'tv' : 'movie';
-    apiFetch(`/api/media/${item.id}?type=${type}`, { signal: controller.signal })
+    const type = activeItem.type === 'Series' ? 'tv' : 'movie';
+    apiFetch(`/api/media/${encodeURIComponent(activeItem.id)}?type=${type}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (controller.signal.aborted) return;
@@ -114,8 +122,8 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       .catch(() => {});
 
     // 2. Fetch trailer for movie or series
-    const tmdb = item.tmdbId || (item.id.startsWith('tmdb-') ? Number(item.id.replace(/^tmdb-(?:movie-|tv-)?/, '')) : undefined);
-    apiFetch(`/api/trailer?tmdbId=${tmdb || ''}&type=${type}&itemId=${item.id}`, { signal: controller.signal })
+    const tmdb = activeItem.tmdbId || (activeItem.id.startsWith('tmdb-') ? Number(activeItem.id.replace(/^tmdb-(?:movie-|tv-)?/, '')) : undefined);
+    apiFetch(`/api/trailer?tmdbId=${tmdb || ''}&type=${type}&itemId=${encodeURIComponent(activeItem.id)}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (controller.signal.aborted) return;
@@ -126,7 +134,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       .catch(() => {});
 
     // 3. Fetch recommended movies / titles based on this particular film
-    apiFetch(`/api/media/${item.id}/recommendations?type=${type}&tmdbId=${tmdb || ''}`, { signal: controller.signal })
+    apiFetch(`/api/media/${encodeURIComponent(activeItem.id)}/recommendations?type=${type}&tmdbId=${tmdb || ''}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (controller.signal.aborted) return;
@@ -136,7 +144,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [item]);
+  }, [activeItem]);
 
   useEffect(() => {
     if (!item) return;
@@ -163,11 +171,11 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     return () => { document.removeEventListener('keydown', keydown); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, [Boolean(item)]);
 
-  const currentItem = details || item;
+  const currentItem = details || activeItem || item;
   const seasons: Season[] = currentItem?.seasons || [];
   const allEpisodes = useMemo(() => seasons.flatMap((s) => s.episodes || []), [seasons]);
 
-  if (!item || !currentItem) return null;
+  if (!activeItem || !currentItem) return null;
 
   const isAvailable = currentItem.status === 'available' || currentItem.source === 'native' || currentItem.source === 'demo';
   const isRequested = currentItem.status === 'requested' || currentItem.status === 'processing';
@@ -212,7 +220,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     }
   };
 
-  const handleRestart = () => {
+  const handleRestart = async () => {
     if (currentItem.type === 'Series') {
       const allEps = currentItem.seasons?.flatMap((s) => s.episodes || []) || [];
       const firstEp = allEps.find((ep) => ep.videoStreamUrl || String(ep.id || '').startsWith('nat-')) || allEps[0];
@@ -228,7 +236,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
 
       const targetId = restartEp?.id || currentItem.playableEpisodeId || currentItem.id;
       if (targetId) {
-        apiFetch('/api/playback/progress', {
+        await apiFetch('/api/playback/progress', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ itemId: targetId, positionTicks: 0, isPaused: false }),
@@ -243,7 +251,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       };
       const targetId = currentItem.id;
       if (targetId) {
-        apiFetch('/api/playback/progress', {
+        await apiFetch('/api/playback/progress', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ itemId: targetId, positionTicks: 0, isPaused: false }),
@@ -341,8 +349,10 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 <>
                   <button
                     onClick={() => {
-                      const firstEp = currentItem.seasons?.flatMap((s) => s.episodes || []).find((ep) => ep.videoStreamUrl || String(ep.id || '').startsWith('nat-'));
-                      onPlay(currentItem, firstEp);
+                      const eps = currentItem.seasons?.flatMap((s) => s.episodes || []) || [];
+                      const targetEp = (currentItem.playableEpisodeId ? eps.find((ep) => ep.id === currentItem.playableEpisodeId) : undefined)
+                        || eps.find((ep) => ep.videoStreamUrl || String(ep.id || '').startsWith('nat-'));
+                      onPlay(currentItem, targetEp);
                     }}
                     className="flex items-center space-x-2 bg-white text-black hover:bg-neutral-200 font-bold px-5 sm:px-6 py-2 rounded transition-transform active:scale-95 shadow"
                   >
@@ -428,8 +438,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                   const nextFav = !isFavorite;
                   setIsFavorite(nextFav);
                   try {
+                    let res: Response;
                     if (nextFav) {
-                      await apiFetch('/api/watchlist', {
+                      res = await apiFetch('/api/watchlist', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -441,8 +452,13 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                         }),
                       });
                     } else {
-                      await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(currentItem.id)}`, { method: 'DELETE' });
+                      res = await apiFetch(`/api/watchlist?itemId=${encodeURIComponent(currentItem.id)}`, { method: 'DELETE' });
                     }
+                    if (!res.ok) {
+                      setIsFavorite(!nextFav);
+                      return;
+                    }
+                    window.dispatchEvent(new Event('homestream-watchlist-updated'));
                   } catch {
                     setIsFavorite(!nextFav);
                   }
@@ -639,6 +655,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
             {/* Left Column: Metadata & Overview */}
             <div className="md:col-span-2 space-y-4">
               <div className="flex flex-wrap items-center gap-3 text-sm font-semibold text-gray-300">
+                {typeof currentItem.matchPercentage === 'number' && currentItem.matchPercentage > 0 ? (
+                  <span className="text-emerald-400 font-bold">{currentItem.matchPercentage}% Match</span>
+                ) : null}
                 {currentItem.communityRating ? <span className="text-emerald-400">{currentItem.communityRating.toFixed(1)}/10</span> : null}
                 {currentItem.year && <span>{currentItem.year}</span>}
                 {currentItem.rating && <span className="border border-neutral-600 px-1.5 py-0.5 text-xs rounded text-gray-300">{currentItem.rating}</span>}
@@ -718,9 +737,86 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 )}
               </div>
 
+              {currentItem.aiHook && (
+                <p className="text-sm italic text-sky-300/90">
+                  {currentItem.aiHook}
+                </p>
+              )}
+
               <p className="text-neutral-200 text-sm md:text-base leading-relaxed">
                 {currentItem.overview}
               </p>
+
+              {(currentItem.aiReason || (currentItem.vibes && currentItem.vibes.length > 0) || currentItem.pacing || currentItem.mood || currentItem.cognitiveLoad || currentItem.endingType) && (
+                <div className="space-y-2 pt-1">
+                  {currentItem.aiReason && (
+                    <p className="text-xs text-emerald-300 bg-emerald-950/30 border border-emerald-800/50 rounded-lg px-3 py-1.5">
+                      Why you&apos;ll like it: {currentItem.aiReason}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {currentItem.mood && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-800 text-amber-300 border border-neutral-700 capitalize">
+                        {currentItem.mood}
+                      </span>
+                    )}
+                    {currentItem.pacing && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-800 text-sky-300 border border-neutral-700 capitalize">
+                        {currentItem.pacing}
+                      </span>
+                    )}
+                    {currentItem.cognitiveLoad && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-800 text-violet-300 border border-neutral-700">
+                        {currentItem.cognitiveLoad === 'light' ? 'Light Watch' : currentItem.cognitiveLoad === 'heavy' ? 'Deep Dive' : 'Medium Focus'}
+                      </span>
+                    )}
+                    {currentItem.endingType && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-800 text-teal-300 border border-neutral-700 capitalize">
+                        {currentItem.endingType.replace(/-/g, ' ')}
+                      </span>
+                    )}
+                    {(currentItem.vibes || []).slice(0, 5).map((v) => (
+                      <span key={v} className="px-2 py-0.5 rounded-full text-[11px] bg-neutral-900 text-neutral-300 border border-neutral-800">
+                        {v}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {currentItem.type === 'Series' && (currentItem.aiRecap || currentItem.hasRecapAvailable) && (
+                <div className="rounded-lg bg-neutral-900/70 border border-neutral-800 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-neutral-200">
+                      Previously On… (Spoiler-Free{currentItem.aiRecap ? ` · ${currentItem.aiRecap.upToLabel}` : ''})
+                    </span>
+                    {!currentItem.aiRecap && (
+                      <button
+                        type="button"
+                        disabled={loadingRecap}
+                        onClick={async () => {
+                          setLoadingRecap(true);
+                          try {
+                            const res = await apiFetch(`/api/media/${encodeURIComponent(currentItem.id)}?type=tv&recap=1`);
+                            if (res.ok) {
+                              const d = await res.json();
+                              if (d?.item?.aiRecap) setDetails(d.item);
+                            }
+                          } finally {
+                            setLoadingRecap(false);
+                          }
+                        }}
+                        className="text-[11px] px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700 disabled:opacity-50"
+                      >
+                        {loadingRecap ? 'Generating…' : 'Generate Recap'}
+                      </button>
+                    )}
+                  </div>
+                  {currentItem.aiRecap && (
+                    <p className="text-xs text-neutral-300 leading-relaxed">{currentItem.aiRecap.summary}</p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Right Column: Cast, Genres, Creators */}
@@ -916,6 +1012,17 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   const restartEp: Episode = { ...ep, playbackPositionTicks: 0 };
+                                  if (canStreamEp) {
+                                    const epStreamUrl = torrentStreamUrl(currentItem, {
+                                      seasonNumber: currentSeason?.seasonNumber || 1,
+                                      episodeNumber: ep.episodeNumber,
+                                    });
+                                    onPlay(
+                                      { ...currentItem, playbackPositionTicks: 0, videoStreamUrl: epStreamUrl },
+                                      { ...restartEp, seasonNumber: currentSeason?.seasonNumber || 1, videoStreamUrl: epStreamUrl }
+                                    );
+                                    return;
+                                  }
                                   apiFetch('/api/playback/progress', {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
@@ -1000,7 +1107,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                     <div
                       key={rec.id}
                       onClick={() => {
-                        setDetails(rec);
+                        setActiveItem(rec);
                         setIsPlayingTrailer(false);
                       }}
                       className="rounded-md bg-neutral-900 border border-neutral-800 overflow-hidden cursor-pointer hover:border-neutral-600 transition-all group flex flex-col justify-between"

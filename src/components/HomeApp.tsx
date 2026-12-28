@@ -34,7 +34,7 @@ export interface HomeAppProps {
 }
 
 export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: HomeAppProps = {}) {
-  const { appName: configuredAppName, activeProfile, refreshProfiles, isLoadingProfiles } = useProfile();
+  const { appName: configuredAppName, profiles, activeProfile, refreshProfiles, isLoadingProfiles } = useProfile();
   const [profilesReady,setProfilesReady]=useState(false);
   const routeProfileId=useRef<string|undefined>(activeProfile?.id);
   routeProfileId.current=activeProfile?.id;
@@ -76,6 +76,10 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   const [watchlistItems, setWatchlistItems] = useState<MediaItem[]>([]);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [watchTogetherTargetId, setWatchTogetherTargetId] = useState<string | null>(null);
+  const [watchTogetherRow, setWatchTogetherRow] = useState<{ title: string; items: MediaItem[]; aiCurated?: boolean } | null>(null);
+  const [watchTogetherLoading, setWatchTogetherLoading] = useState(false);
+  useEffect(() => { setWatchTogetherTargetId(null); setWatchTogetherRow(null); }, [activeProfile?.id]);
 
   const loadWatchlist = useCallback(() => {
     apiFetch('/api/watchlist')
@@ -193,16 +197,21 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
 
   const handleLogout = async () => {
     try {
-      await apiFetch('/api/auth', {
+      const res = await apiFetch('/api/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'logout' }),
       });
+      if (!res.ok) {
+        setLoadError('Sign out failed. Please try again.');
+        return;
+      }
       await checkAuth();
       await refreshProfiles();
       loadHomeData();
     } catch (e) {
       console.error('Logout failed:', e);
+      setLoadError('Sign out failed. Please try again.');
     }
   };
 
@@ -236,6 +245,11 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
   const feedSentinel = useRef<HTMLDivElement>(null);
   const pageLoading = useRef(false);
   const feedPageAbort = useRef<AbortController | null>(null);
+  const requestRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    feedPageAbort.current?.abort();
+    if (requestRefreshTimerRef.current) clearTimeout(requestRefreshTimerRef.current);
+  }, []);
   const feedId = useRef<string | undefined>(undefined);
   const [feedVersion, setFeedVersion] = useState(0);
   const loadHomeData = useCallback(async (userId?: string, background = false) => {
@@ -258,7 +272,14 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
         setServerConfig(cfg);
         if(cfg.isSetupNeeded)setIsServerSetupOpen(true);
       }
-      if (!homeRes.ok) { const error = await homeRes.json(); setLoadError(error.error || 'Your media server is unavailable. Please try again.'); setSections([]); setHero(null); setHeroItems([]); setRequestSections([]); }
+      if (!homeRes.ok) {
+        const error = await homeRes.json().catch(() => ({}));
+        setLoadError(error.error || 'Your media server is unavailable. Please try again.');
+        setSections([]);
+        setHero(null);
+        setHeroItems([]);
+        setRequestSections([]);
+      }
       if (homeRes.ok) {
         const homeData = await homeRes.json();
         if (sequence !== homeSequence.current) return;
@@ -282,6 +303,9 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
 
     } catch (err) {
       console.error('Failed to load home data:', err);
+      if (!background && sequence === homeSequence.current) {
+        setLoadError('Unable to reach your media server. Please try again.');
+      }
     } finally {
       if (sequence === homeSequence.current) setLoading(false);
     }
@@ -320,7 +344,7 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
       if (feedPending && data.hero !== undefined) setHero(current => current || data.hero);
       if (feedPending && data.heroItems) setHeroItems(current => current.length ? current : data.heroItems);
       setFeedCursor(data.nextCursor); setFeedPending(Boolean(data.recommendationsPending)); setFeedVersion(version => version + 1);
-    } catch { if (sequence === homeSequence.current) setFeedPageError(true); }
+    } catch { if (!controller.signal.aborted && sequence === homeSequence.current) setFeedPageError(true); }
     finally { if (feedPageAbort.current === controller) { pageLoading.current = false; feedPageAbort.current = null; } }
   }, [feedCursor, activeProfile?.id, feedPending, loadHomeData]);
 
@@ -587,7 +611,9 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
     });
 
     // Refresh home data in background to pull live status from qBittorrent & requests
-    setTimeout(() => {
+    if (requestRefreshTimerRef.current) clearTimeout(requestRefreshTimerRef.current);
+    requestRefreshTimerRef.current = setTimeout(() => {
+      requestRefreshTimerRef.current = null;
       loadHomeData();
     }, 2000);
   };
@@ -898,8 +924,82 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
             ))}
 
             {feedCursor && <div ref={feedSentinel} className="h-px" aria-hidden="true" />}
+            {/* Watch Together Multi-Profile Blend */}
+            {profiles.filter((p) => p.id !== activeProfile?.id).length > 0 && (
+              <div className="relative z-20 px-4 md:px-12 pt-8 space-y-3">
+                <div className="relative z-20 flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-neutral-200">Watch Together with:</span>
+                  {profiles
+                    .filter((p) => p.id !== activeProfile?.id)
+                    .map((p) => {
+                      const selected = watchTogetherTargetId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={async () => {
+                            if (selected) {
+                              setWatchTogetherTargetId(null);
+                              setWatchTogetherRow(null);
+                              return;
+                            }
+                            setWatchTogetherTargetId(p.id);
+                            setWatchTogetherLoading(true);
+                            try {
+                              const res = await apiFetch(`/api/recommendations?togetherWith=${encodeURIComponent(p.id)}`);
+                              if (res.ok) {
+                                const d = await res.json();
+                                if (Array.isArray(d?.items)) {
+                                  setWatchTogetherRow({
+                                    title: d.title || `Watch Together with ${p.name}`,
+                                    items: d.items,
+                                    aiCurated: Boolean(d.aiCurated),
+                                  });
+                                }
+                              }
+                            } catch {
+                              setWatchTogetherRow(null);
+                            } finally {
+                              setWatchTogetherLoading(false);
+                            }
+                          }}
+                          className={`px-3 py-1 rounded-full text-xs font-medium border transition ${
+                            selected
+                              ? 'bg-emerald-600/30 border-emerald-500 text-emerald-200'
+                              : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-600'
+                          }`}
+                        >
+                          {p.name}
+                        </button>
+                      );
+                    })}
+                  {watchTogetherTargetId && (
+                    <button
+                      type="button"
+                      onClick={() => { setWatchTogetherTargetId(null); setWatchTogetherRow(null); }}
+                      className="text-xs text-neutral-400 hover:text-white px-2"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  {watchTogetherLoading && <span className="text-xs text-neutral-400">Blending…</span>}
+                </div>
+                {watchTogetherRow && watchTogetherRow.items.length > 0 && (
+                  <div className="-mx-4 md:-mx-12">
+                    <MediaRow
+                      rowId="watch-together-live"
+                      title={watchTogetherRow.aiCurated ? `${watchTogetherRow.title} · AI Curated` : watchTogetherRow.title}
+                      items={watchTogetherRow.items}
+                      onPlay={handlePlay}
+                      onOpenModal={handleOpenModal}
+                      onRequest={handleRequest}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
             {/* Custom Collections Browser */}
-            <div className="px-4 md:px-12 pt-4 space-y-3">
+            <div className="relative z-20 px-4 md:px-12 pt-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-bold text-white">Collections</h2>
                 <div className="flex items-center gap-2">
@@ -915,16 +1015,22 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
                     onClick={async () => {
                       const trimmed = newCollectionName.trim();
                       if (!trimmed) return;
-                      const res = await apiFetch('/api/collections', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ name: trimmed }),
-                      });
-                      if (res.ok) {
-                        const d = await res.json();
+                      try {
+                        const res = await apiFetch('/api/collections', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ name: trimmed }),
+                        });
+                        const d = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setLoadError(d.error || 'Could not create collection.');
+                          return;
+                        }
                         if (Array.isArray(d?.collections)) setCollections(d.collections);
                         if (d?.collection?.id) setSelectedCollectionId(d.collection.id);
                         setNewCollectionName('');
+                      } catch {
+                        setLoadError('Could not create collection.');
                       }
                     }}
                     className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-semibold text-white"
@@ -947,11 +1053,17 @@ export default function HomeApp({ initialTab, initialMediaId, initialWatchId }: 
                       <button
                         type="button"
                         onClick={async () => {
-                          const res = await apiFetch(`/api/collections?id=${encodeURIComponent(col.id)}`, { method: 'DELETE' });
-                          if (res.ok) {
-                            const d = await res.json();
+                          try {
+                            const res = await apiFetch(`/api/collections?id=${encodeURIComponent(col.id)}`, { method: 'DELETE' });
+                            const d = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              setLoadError(d.error || 'Could not delete collection.');
+                              return;
+                            }
                             if (Array.isArray(d?.collections)) setCollections(d.collections);
                             if (selectedCollectionId === col.id) setSelectedCollectionId(null);
+                          } catch {
+                            setLoadError('Could not delete collection.');
                           }
                         }}
                         className="ml-1 text-neutral-500 hover:text-red-400"

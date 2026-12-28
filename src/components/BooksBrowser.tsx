@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/api/client';
 import type {
   BookItem,
@@ -60,6 +60,7 @@ export function BooksBrowser({
   const [filterQ, setFilterQ] = useState('');
   const [discoverQ, setDiscoverQ] = useState('');
   const [books, setBooks] = useState<BookItem[]>([]);
+  const [moodRecs, setMoodRecs] = useState<BookItem[]>([]);
   const [totalBooks, setTotalBooks] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [discoverBooks, setDiscoverBooks] = useState<BookItem[]>([]);
@@ -73,14 +74,19 @@ export function BooksBrowser({
   const [busyId, setBusyId] = useState('');
   const [selected, setSelected] = useState<BookItem | null>(null);
   const [reading, setReading] = useState<{ book: BookItem; progress: BookProgress | null } | null>(null);
+  const libraryAbortRef = useRef<AbortController | null>(null);
+  const queueAbortRef = useRef<AbortController | null>(null);
 
   const loadLibrary = useCallback(async (nextOffset = 0, append = false) => {
+    libraryAbortRef.current?.abort();
     if (kids) {
       setBooks([]);
       setTotalBooks(0);
       setLoading(false);
       return;
     }
+    const controller = new AbortController();
+    libraryAbortRef.current = controller;
     if (append) setLoadingMore(true);
     else setLoading(true);
     setError('');
@@ -89,30 +95,39 @@ export function BooksBrowser({
       if (filterQ.trim()) params.set('q', filterQ.trim());
       if (currentProfileId) params.set('userId', currentProfileId);
       if (nextOffset > 0) params.set('offset', String(nextOffset));
-      const res = await apiFetch(`/api/books?${params.toString()}`);
-      const data = await res.json();
+      const res = await apiFetch(`/api/books?${params.toString()}`, { signal: controller.signal });
+      const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (!res.ok) throw new Error(data.error || 'Could not load books');
       setConfigured(Boolean(data.configured));
       const incoming = Array.isArray(data.books) ? data.books : [];
       setBooks((prev) => (append ? [...prev, ...incoming.filter((b: BookItem) => !prev.some((p) => p.id === b.id))] : incoming));
       setTotalBooks(Number(data.total ?? incoming.length));
-      if (!append) setRequests(data.requests || []);
+      if (!append) {
+        setRequests(data.requests || []);
+        setMoodRecs(Array.isArray(data.moodRecommendations) ? data.moodRecommendations : []);
+      }
     } catch (err: any) {
-      setError(err?.message || 'Unable to load bookshelf');
+      if (!controller.signal.aborted) setError(err?.message || 'Unable to load bookshelf');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [currentProfileId, filterQ, kids]);
 
   const loadQueue = useCallback(async () => {
+    queueAbortRef.current?.abort();
     if (kids) return;
+    const controller = new AbortController();
+    queueAbortRef.current = controller;
     try {
       const params = currentProfileId ? `?userId=${encodeURIComponent(currentProfileId)}` : '';
-      const res = await apiFetch(`/api/books/queue${params}`);
-      if (res.ok) {
-        const data = await res.json();
-        setQueue(data.queue || []);
+      const res = await apiFetch(`/api/books/queue${params}`, { signal: controller.signal });
+      if (res.ok && !controller.signal.aborted) {
+        const data = await res.json().catch(() => ({}));
+        if (!controller.signal.aborted) setQueue(data.queue || []);
       }
     } catch {
       // ignore transient poll failures
@@ -121,12 +136,16 @@ export function BooksBrowser({
 
   useEffect(() => {
     void loadLibrary();
+    return () => { libraryAbortRef.current?.abort(); };
   }, [loadLibrary]);
 
   useEffect(() => {
     void loadQueue();
     const t = setInterval(() => void loadQueue(), 12000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      queueAbortRef.current?.abort();
+    };
   }, [loadQueue]);
 
   const runDiscoverSearch = async (e?: React.FormEvent) => {
@@ -192,6 +211,7 @@ export function BooksBrowser({
   const toggleShelf = async (book: BookItem) => {
     if (!book.id) return;
     setBusyId(book.id);
+    setError('');
     try {
       const params = new URLSearchParams({ bookId: book.id });
       if (currentProfileId) params.set('userId', currentProfileId);
@@ -200,18 +220,23 @@ export function BooksBrowser({
         headers: { 'Content-Type': 'application/json' },
         body: book.onShelf ? undefined : JSON.stringify({ bookId: book.id }),
       });
-      if (res.ok) {
-        if (book.onShelf) {
-          setBooks((prev) => prev.filter((b) => b.id !== book.id));
-        }
-        setDiscoverBooks((prev) =>
-          prev.map((b) => (b.id === book.id ? { ...b, onShelf: !book.onShelf } : b))
-        );
-        if (selected?.id === book.id) {
-          setSelected({ ...selected, onShelf: !book.onShelf });
-        }
-        void loadLibrary();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || 'Could not update bookshelf');
+        return;
       }
+      if (book.onShelf) {
+        setBooks((prev) => prev.filter((b) => b.id !== book.id));
+      }
+      setDiscoverBooks((prev) =>
+        prev.map((b) => (b.id === book.id ? { ...b, onShelf: !book.onShelf } : b))
+      );
+      if (selected?.id === book.id) {
+        setSelected({ ...selected, onShelf: !book.onShelf });
+      }
+      void loadLibrary();
+    } catch (err: any) {
+      setError(err?.message || 'Could not update bookshelf');
     } finally {
       setBusyId('');
     }
@@ -363,7 +388,7 @@ export function BooksBrowser({
                 Bookshelf integration is not configured yet
               </div>
               <div className="text-xs text-amber-300/80">
-                Connect your Bookshelf server (http://192.168.1.146:8787) in Admin → Integrations to search, request, and read books.
+                Connect your Bookshelf server (http://your-server:8787) in Admin → Integrations to search, request, and read books.
               </div>
             </div>
           </div>
@@ -423,6 +448,30 @@ export function BooksBrowser({
             </div>
           ) : (
             <section className="space-y-4">
+              {moodRecs.length > 0 && !filterQ.trim() && (
+                <div className="space-y-3 pb-4 border-b border-neutral-800/80">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={16} className="text-amber-400" />
+                    <h2 className="text-base font-bold text-white">Matches Your Watch Mood</h2>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                    {moodRecs.map((book) => (
+                      <div key={`mood-${book.id}`} className="space-y-1">
+                        <BookCard
+                          book={book}
+                          busy={busyId === book.id}
+                          onRead={book.readable ? () => void openReader(book) : undefined}
+                          onSelect={() => setSelected(book)}
+                          onToggleShelf={() => void toggleShelf(book)}
+                        />
+                        {book.moodMatchReason && (
+                          <p className="text-[10px] text-amber-300/90 line-clamp-2 px-1">{book.moodMatchReason}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <Bookmark size={16} className="text-red-500" />
                 <h2 className="text-lg font-bold">
@@ -738,6 +787,15 @@ function BookCard({
             {book.author || 'Unknown Author'}
             {book.year ? ` · ${book.year}` : ''}
           </div>
+          {book.moods && book.moods.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-1">
+              {book.moods.slice(0, 2).map((m) => (
+                <span key={m} className="px-1.5 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-[9px] text-neutral-300 capitalize">
+                  {m}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 pt-1">

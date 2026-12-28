@@ -91,6 +91,9 @@ export function MusicBrowser({
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetailResponse | null>(null);
   const [showNewPlaylistForm, setShowNewPlaylistForm] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [newPlaylistMoodPrompt, setNewPlaylistMoodPrompt] = useState('');
+  const [availableMoods, setAvailableMoods] = useState<string[]>([]);
+  const [activeMood, setActiveMood] = useState('');
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [trackToPlaylist, setTrackToPlaylist] = useState<{ id: string; title: string; artist?: string } | null>(null);
   const [addingToPlaylistId, setAddingToPlaylistId] = useState('');
@@ -110,6 +113,20 @@ export function MusicBrowser({
   const albumPanelRef = useRef<HTMLElement>(null);
   const artistPanelRef = useRef<HTMLDivElement>(null);
   const playlistPanelRef = useRef<HTMLElement>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playlistsAbortRef = useRef<AbortController | null>(null);
+  const flashNotice = useCallback((msg: string, ms = 3000) => {
+    setNotice(msg);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice('');
+    }, ms);
+  }, []);
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    playlistsAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (!selected?.album.id) return;
@@ -182,6 +199,7 @@ export function MusicBrowser({
       offset: String(offset),
     });
     if (q.trim()) params.set('q', q.trim());
+    if (activeMood) params.set('mood', activeMood);
     if (currentProfileId) params.set('userId', currentProfileId);
 
     const timer = setTimeout(
@@ -200,6 +218,7 @@ export function MusicBrowser({
             );
             setTotal(d.total);
             setConfigured(d.configured);
+            if (Array.isArray(d.availableMoods)) setAvailableMoods(d.availableMoods);
           })
           .catch((e) => {
             if (!c.signal.aborted) setError(e.message);
@@ -215,7 +234,7 @@ export function MusicBrowser({
       clearTimeout(timer);
       c.abort();
     };
-  }, [q, reload, kids, offset, currentProfileId]);
+  }, [q, activeMood, reload, kids, offset, currentProfileId]);
 
   useEffect(() => {
     setSelected(null);
@@ -224,14 +243,17 @@ export function MusicBrowser({
   }, [currentProfileId]);
 
   const fetchPlaylists = useCallback(async () => {
+    playlistsAbortRef.current?.abort();
     if (kids) return;
+    const controller = new AbortController();
+    playlistsAbortRef.current = controller;
     try {
       const params = new URLSearchParams();
       if (currentProfileId) params.set('userId', currentProfileId);
-      const r = await apiFetch(`/api/music/playlists?${params.toString()}`);
-      if (!r.ok) return;
-      const data = await r.json();
-      setPlaylists(data.playlists || []);
+      const r = await apiFetch(`/api/music/playlists?${params.toString()}`, { signal: controller.signal });
+      if (!r.ok || controller.signal.aborted) return;
+      const data = await r.json().catch(() => null);
+      if (data && !controller.signal.aborted) setPlaylists(data.playlists || []);
     } catch {}
   }, [kids, currentProfileId]);
 
@@ -259,7 +281,7 @@ export function MusicBrowser({
     );
   }
 
-  async function createCustomPlaylist(name: string): Promise<Playlist | null> {
+  async function createCustomPlaylist(name: string, moodPrompt?: string): Promise<Playlist | null> {
     const trimmed = name.trim();
     if (!trimmed) return null;
     setCreatingPlaylist(true);
@@ -267,9 +289,11 @@ export function MusicBrowser({
     try {
       const params = new URLSearchParams();
       if (currentProfileId) params.set('userId', currentProfileId);
+      const payload: Record<string, string> = { name: trimmed };
+      if (moodPrompt?.trim()) payload.moodPrompt = moodPrompt.trim();
       const r = await apiFetch(`/api/music/playlists${params.size ? `?${params.toString()}` : ''}`, {
         method: 'POST',
-        body: JSON.stringify({ name: trimmed }),
+        body: JSON.stringify(payload),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || 'Failed to create playlist');
@@ -285,12 +309,12 @@ export function MusicBrowser({
 
   async function handleCreatePlaylist(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    const created = await createCustomPlaylist(newPlaylistName);
+    const created = await createCustomPlaylist(newPlaylistName, newPlaylistMoodPrompt);
     if (!created) return;
     setNewPlaylistName('');
+    setNewPlaylistMoodPrompt('');
     setShowNewPlaylistForm(false);
-    setNotice(`Created playlist "${created.name}"`);
-    setTimeout(() => setNotice(''), 3000);
+    flashNotice(`Created playlist "${created.name}"`, 3000);
   }
 
   async function handleAddTrackToPlaylist(playlistId: string, trackId: string) {
@@ -305,8 +329,7 @@ export function MusicBrowser({
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.success === false) throw new Error(data.error || 'Failed to add track to playlist');
-      setNotice('Added track to playlist');
-      setTimeout(() => setNotice(''), 3000);
+      flashNotice('Added track to playlist', 3000);
       setTrackToPlaylist(null);
       void fetchPlaylists();
       if (selectedPlaylist?.playlist.id === playlistId) {
@@ -328,8 +351,7 @@ export function MusicBrowser({
       const r = await apiFetch(`/api/music/playlist/track?${params.toString()}`, { method: 'DELETE' });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.success === false) throw new Error(data.error || 'Failed to remove track');
-      setNotice('Track removed from playlist');
-      setTimeout(() => setNotice(''), 3000);
+      flashNotice('Track removed from playlist', 3000);
       await openPlaylist(playlistId);
       void fetchPlaylists();
     } catch (e: any) {
@@ -346,7 +368,7 @@ export function MusicBrowser({
       const params = new URLSearchParams({ playlistId });
       if (currentProfileId) params.set('userId', currentProfileId);
       const r = await apiFetch(`/api/music/playlist?${params.toString()}`);
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Playlist unavailable');
       setSelectedPlaylist(d);
     } catch (e: any) {
@@ -364,9 +386,9 @@ export function MusicBrowser({
       const params = new URLSearchParams({ playlistId });
       if (currentProfileId) params.set('userId', currentProfileId);
       const r = await apiFetch(`/api/music/playlist?${params.toString()}`, { method: 'DELETE' });
-      if (!r.ok) throw new Error('Failed to delete playlist');
-      setNotice('Playlist deleted');
-      setTimeout(() => setNotice(''), 3000);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Failed to delete playlist');
+      flashNotice('Playlist deleted', 3000);
       setSelectedPlaylist(null);
       fetchPlaylists();
     } catch (e: any) {
@@ -406,10 +428,9 @@ export function MusicBrowser({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Import failed');
-      setNotice(d.message || 'Playlists queued for download!');
-      setTimeout(() => setNotice(''), 5000);
+      flashNotice(d.message || 'Playlists queued for download!', 5000);
       setShowImportModal(false);
       setImportUrls('');
       setSelectedFile(null);
@@ -472,35 +493,41 @@ export function MusicBrowser({
       setLibrarySongs([]);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setSongsLoading(true);
     (async () => {
       try {
-        const results = await Promise.all(
-          inLib.map(async (album) => {
-            const params = new URLSearchParams({ albumId: album.id });
-            if (currentProfileId) params.set('userId', currentProfileId);
-            const r = await apiFetch(`/api/music/album?${params.toString()}`);
-            if (!r.ok) return [] as MusicTrack[];
-            const d: MusicAlbumResponse = await r.json();
-            return (d.tracks || []).map((t) => ({
-              ...t,
-              album: t.album || album.title,
-              coverUrl: t.coverUrl || album.coverUrl,
-            }));
-          })
-        );
-        if (!cancelled) {
-          setLibrarySongs(results.flat());
+        const collected: MusicTrack[] = [];
+        for (let i = 0; i < inLib.length; i += 6) {
+          if (controller.signal.aborted) return;
+          const chunk = inLib.slice(i, i + 6);
+          const results = await Promise.all(
+            chunk.map(async (album) => {
+              const params = new URLSearchParams({ albumId: album.id });
+              if (currentProfileId) params.set('userId', currentProfileId);
+              const r = await apiFetch(`/api/music/album?${params.toString()}`, { signal: controller.signal });
+              if (!r.ok) return [] as MusicTrack[];
+              const d: MusicAlbumResponse = await r.json();
+              return (d.tracks || []).map((t) => ({
+                ...t,
+                album: t.album || album.title,
+                coverUrl: t.coverUrl || album.coverUrl,
+              }));
+            })
+          );
+          collected.push(...results.flat());
+        }
+        if (!controller.signal.aborted) {
+          setLibrarySongs(collected);
         }
       } catch {
         // Keep previously loaded tracks if transient failure
       } finally {
-        if (!cancelled) setSongsLoading(false);
+        if (!controller.signal.aborted) setSongsLoading(false);
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [category, albums, currentProfileId]);
 
@@ -543,7 +570,7 @@ export function MusicBrowser({
       const params = new URLSearchParams({ albumId: album.id });
       if (currentProfileId) params.set('userId', currentProfileId);
       const r = await apiFetch(`/api/music/album?${params.toString()}`);
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Album unavailable');
       setSelectedSource(source);
       setSelected(d);
@@ -567,10 +594,9 @@ export function MusicBrowser({
           albumId: album.id,
         }),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.success) throw new Error(d.error || 'Operation failed');
-      setNotice(d.message || 'Album added to your library!');
-      setTimeout(() => setNotice(''), 4000);
+      flashNotice(d.message || 'Album added to your library!', 4000);
 
       // Update local state
       setAlbums((prev) =>
@@ -601,10 +627,9 @@ export function MusicBrowser({
       const r = await apiFetch(`/api/music/album?${params.toString()}`, {
         method: 'DELETE',
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.success) throw new Error(d.error || 'Failed to remove album');
-      setNotice('Removed from your music library');
-      setTimeout(() => setNotice(''), 3000);
+      flashNotice('Removed from your music library', 3000);
 
       setAlbums((prev) => prev.filter((x) => x.id !== album.id));
       if (selected?.album.id === album.id) {
@@ -1025,10 +1050,31 @@ export function MusicBrowser({
         {/* Section: Albums Grid */}
         {category === 'albums' && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xl font-bold tracking-tight">
-                {q ? `Search results for "${q}"` : `Your Albums (${total})`}
+                {q ? `Search results for "${q}"` : activeMood ? `Mood: ${activeMood} (${total})` : `Your Albums (${total})`}
               </h3>
+              {availableMoods.length > 0 && !q && (
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => { setActiveMood(''); setOffset(0); }}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${!activeMood ? 'bg-[#1DB954] text-black' : 'bg-neutral-800 text-neutral-300 hover:text-white'}`}
+                  >
+                    All Moods
+                  </button>
+                  {availableMoods.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => { setActiveMood(activeMood === m ? '' : m); setOffset(0); }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold capitalize transition ${activeMood === m ? 'bg-[#1DB954] text-black' : 'bg-neutral-800 text-neutral-300 hover:text-white'}`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {loading ? (
@@ -1099,6 +1145,15 @@ export function MusicBrowser({
                           {album.year || 'Album'}
                           {album.trackCount ? ` • ${album.trackCount} tracks` : ''}
                         </p>
+                        {album.moods && album.moods.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1.5">
+                            {album.moods.slice(0, 2).map((m) => (
+                              <span key={m} className="px-1.5 py-0.5 rounded bg-neutral-900 text-[10px] text-neutral-300 border border-neutral-800 capitalize">
+                                {m}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1638,6 +1693,13 @@ export function MusicBrowser({
                   placeholder="Enter new playlist name..."
                   autoFocus
                   className="flex-1 min-w-[200px] rounded-lg bg-[#121212] border border-neutral-700 px-3 py-2 text-sm text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-[#1DB954]"
+                />
+                <input
+                  type="text"
+                  value={newPlaylistMoodPrompt}
+                  onChange={(e) => setNewPlaylistMoodPrompt(e.target.value)}
+                  placeholder="AI Mood Mix (optional, e.g. late-night chill focus)..."
+                  className="flex-1 min-w-[220px] rounded-lg bg-[#121212] border border-neutral-700 px-3 py-2 text-sm text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-[#1DB954]"
                 />
                 <button
                   type="submit"

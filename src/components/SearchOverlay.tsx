@@ -4,7 +4,44 @@ import { apiFetch } from '@/api/client';
 import React, { useState, useEffect } from 'react';
 import { Search, Play, Download, Clock, CheckCircle2, Film, Tv, Loader2 } from 'lucide-react';
 import { MediaItem } from '@/types';
+import { cardArtwork } from '@/lib/card-artwork';
 import { torrentStreamUrl } from '@/player/torrent-stream';
+
+function SearchResultPoster({ item }: { item: MediaItem }) {
+  const src = cardArtwork(item.posterUrl || item.backdropUrl);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
+  if (src && !imgFailed) {
+    return (
+      <img
+        src={src}
+        alt={item.title}
+        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+        loading="lazy"
+        decoding="async"
+        onError={() => setImgFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full bg-gradient-to-br from-neutral-800 via-neutral-900 to-black flex flex-col items-center justify-center p-4 text-center gap-2">
+      {item.type === 'Series' ? (
+        <Tv size={28} className="text-neutral-600" />
+      ) : (
+        <Film size={28} className="text-neutral-600" />
+      )}
+      <span className="text-xs font-semibold text-neutral-200 line-clamp-3 leading-snug">
+        {item.title}
+      </span>
+      {item.year && <span className="text-[11px] text-neutral-500">{item.year}</span>}
+    </div>
+  );
+}
 
 interface SearchOverlayProps {
   query: string;
@@ -21,6 +58,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
   onRequest,
 }) => {
   const [results, setResults] = useState<MediaItem[]>([]);
+  const [aiSearch, setAiSearch] = useState<{ interpreted: string; filters?: Record<string, unknown> } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'all' | 'available' | 'movies' | 'tv'>('all');
 
@@ -28,6 +66,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
     const controller = new AbortController();
     if (!query.trim()) {
       setResults([]);
+      setAiSearch(null);
       setIsLoading(false);
       return;
     }
@@ -39,6 +78,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
         if (res.ok && !controller.signal.aborted) {
           const data = await res.json();
           setResults(data.results || []);
+          setAiSearch(data.aiSearch || null);
         }
       } catch (err) {
         if (!controller.signal.aborted) console.error('Search request failed:', err);
@@ -80,6 +120,12 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
             <p className="text-xs text-neutral-400">
               Live index from TMDB &amp; HomeStream library. Click on any title to play or request automated download.
             </p>
+            {aiSearch?.interpreted && (
+              <div className="inline-flex items-center gap-1.5 mt-1 px-2.5 py-1 rounded-full bg-red-950/50 border border-red-800/50 text-[11px] text-red-200">
+                <span className="font-semibold text-red-400">AI Search:</span>
+                <span>{aiSearch.interpreted}</span>
+              </div>
+            )}
           </div>
 
           {/* Filter Pills */}
@@ -164,12 +210,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
             >
               {/* Poster Image */}
               <div className="relative aspect-[2/3] w-full bg-neutral-900 overflow-hidden">
-                <img
-                  src={item.posterUrl || item.backdropUrl}
-                  alt={item.title}
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  loading="lazy"
-                />
+                <SearchResultPoster item={item} />
 
                 {/* Status Badge */}
                 <div className="absolute top-2 right-2">
