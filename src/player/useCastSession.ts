@@ -76,7 +76,7 @@ export function useCastSession({videoRef, loadCastMedia, cancelCastLoad, syncCas
           const session = castContext.getCurrentSession();
           const dev = session?.getCastDevice()?.friendlyName;
           if (dev) setCastDeviceName(dev);
-          lastCastedKeyRef.current = session?.getMediaSession()?.media?.customData?.itemId || '';
+          lastCastedKeyRef.current = session?.getMediaSession()?.media?.customData?.playbackKey || session?.getMediaSession()?.media?.customData?.streamItemId || session?.getMediaSession()?.media?.customData?.itemId || '';
         }
 
         listen(
@@ -111,7 +111,7 @@ export function useCastSession({videoRef, loadCastMedia, cancelCastLoad, syncCas
               const dev = session?.getCastDevice()?.friendlyName;
               if (dev) setCastDeviceName(dev);
               if (event.sessionState === SessionState.SESSION_STARTED) void loadCastMedia.current();
-              else lastCastedKeyRef.current = session?.getMediaSession()?.media?.customData?.itemId || '';
+              else lastCastedKeyRef.current = session?.getMediaSession()?.media?.customData?.playbackKey || session?.getMediaSession()?.media?.customData?.streamItemId || session?.getMediaSession()?.media?.customData?.itemId || '';
             } else if (event.sessionState === SessionState.SESSION_ENDED) {
               setIsCasting(false);
               setIsCastConnecting(false);

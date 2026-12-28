@@ -56,6 +56,10 @@ export function MusicPlayer({ tracks, startIndex, onClose }: MusicPlayerProps) {
   const consecutiveErrorsRef = useRef(0);
 
   useEffect(() => {
+    if (errorSkipTimerRef.current) {
+      clearTimeout(errorSkipTimerRef.current);
+      errorSkipTimerRef.current = null;
+    }
     setIndex(startIndex);
     shuffleHistoryRef.current = [];
     consecutiveErrorsRef.current = 0;
@@ -99,7 +103,10 @@ export function MusicPlayer({ tracks, startIndex, onClose }: MusicPlayerProps) {
       audioRef.current.pause();
       setIsPlaying(false);
     } else {
-      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {
+        setIsPlaying(false);
+        setError('Playback could not start. Click play to retry.');
+      });
     }
   };
 
@@ -161,6 +168,7 @@ export function MusicPlayer({ tracks, startIndex, onClose }: MusicPlayerProps) {
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const time = parseFloat(e.target.value);
+    if (!Number.isFinite(time)) return;
     setCurrentTime(time);
     if (audioRef.current) {
       audioRef.current.currentTime = time;
@@ -241,7 +249,7 @@ export function MusicPlayer({ tracks, startIndex, onClose }: MusicPlayerProps) {
           onClose();
           break;
         case 'seekTo':
-          if (typeof cmd.positionMs === 'number') {
+          if (typeof cmd.positionMs === 'number' && Number.isFinite(cmd.positionMs)) {
             const t = Math.max(0, cmd.positionMs / 1000);
             const clamped = effectiveDuration > 0 ? Math.min(t, effectiveDuration) : t;
             setCurrentTime(clamped);
@@ -249,7 +257,7 @@ export function MusicPlayer({ tracks, startIndex, onClose }: MusicPlayerProps) {
           }
           break;
         case 'seekBy':
-          if (typeof cmd.deltaMs === 'number') {
+          if (typeof cmd.deltaMs === 'number' && Number.isFinite(cmd.deltaMs)) {
             const t = Math.max(0, currentTime + cmd.deltaMs / 1000);
             const clamped = effectiveDuration > 0 ? Math.min(t, effectiveDuration) : t;
             setCurrentTime(clamped);

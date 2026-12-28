@@ -519,6 +519,29 @@ export function AdminDownloadManager({
                           <h3 className="font-semibold text-base sm:text-lg text-white break-words">
                             {t.name}
                           </h3>
+                          {t.aiExplanation && (
+                            <div className="mt-2 rounded-lg bg-amber-950/30 border border-amber-800/50 px-3 py-2 text-xs text-amber-200 flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <p>{t.aiExplanation}</p>
+                                {t.aiSuggestion && <p className="text-amber-300/80 mt-0.5">{t.aiSuggestion}</p>}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busyAction === `explain:${t.hash}`}
+                                onClick={() => void runAction({
+                                  action: 'explain',
+                                  source: 'qbittorrent',
+                                  title: t.name,
+                                  state: t.state,
+                                  seeds: t.seeds,
+                                  leechers: t.leechers,
+                                }, `explain:${t.hash}`)}
+                                className="px-2 py-0.5 rounded bg-amber-900/50 hover:bg-amber-800/60 border border-amber-700/60 text-[11px] font-semibold text-amber-100 shrink-0"
+                              >
+                                {busyAction === `explain:${t.hash}` ? 'Explaining…' : 'Explain with AI'}
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Action Buttons */}
@@ -838,6 +861,26 @@ export function AdminDownloadManager({
                       )}
                       {item.error && (
                         <p className="text-xs text-rose-400 mt-1 line-clamp-2">{item.error}</p>
+                      )}
+                      {item.aiExplanation && (
+                        <div className="mt-2 rounded-lg bg-amber-950/30 border border-amber-800/50 px-2.5 py-1.5 text-[11px] text-amber-200 space-y-1">
+                          <p>{item.aiExplanation}</p>
+                          {item.aiSuggestion && <p className="text-amber-300/80">{item.aiSuggestion}</p>}
+                          <button
+                            type="button"
+                            disabled={busyAction === `explain:${item.id}`}
+                            onClick={() => void runAction({
+                              action: 'explain',
+                              source: item.source,
+                              title: item.title,
+                              state: item.status,
+                              error: item.error,
+                            }, `explain:${item.id}`)}
+                            className="px-2 py-0.5 rounded bg-amber-900/50 hover:bg-amber-800/60 border border-amber-700/60 text-[10px] font-semibold text-amber-100"
+                          >
+                            {busyAction === `explain:${item.id}` ? 'Explaining…' : 'Explain with AI'}
+                          </button>
+                        </div>
                       )}
 
                       <div className="mt-2.5">

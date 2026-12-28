@@ -70,6 +70,34 @@ test('unavailable negotiation shows an error and can be closed',async({page})=>{
   await expect(page.locator('[data-playback-state]')).toHaveCount(0);
 });
 
+test('Cast Bridge reloads a torrent when the episode changes within the same series', async ({ page }) => {
+  // Headless Chromium has no Cast receiver; exercise the bridge API explicitly.
+  await page.route('**/cast_sender.js*', route => route.abort());
+  await fixture(page);
+  const torrentSeries = { ...series, id: 'tmdb-tv-42', tmdbId: 42, source: 'tmdb',
+    videoStreamUrl: '/api/stream/torrent?tmdbId=42&type=tv&season=1&episode=1' };
+  await page.route('**/api/v1/media/**', route => route.fulfill({ json: { item: torrentSeries } }));
+  await page.route(/\/api\/(?:v1\/)?stream\/torrent\?/, route => route.fulfill({ contentType: 'video/webm', body: video }));
+  const loads: unknown[] = [], negotiated: URL[] = [];
+  const status = { connected: true, deviceId: 'test-cast', deviceName: 'Test Cast', playerState: 'PLAYING', currentTime: 0 };
+  await page.route('**/api/v1/cast-bridge/devices', route => route.fulfill({ json: { devices: [{ id: 'test-cast', name: 'Test Cast' }] } }));
+  await page.route('**/api/v1/cast-bridge/status', route => route.fulfill({ json: { status } }));
+  await page.route('**/api/v1/cast-bridge/load', route => {
+    loads.push(route.request().postDataJSON()); return route.fulfill({ json: { status } });
+  });
+  await page.route('**/api/v1/playback?**', route => {
+    const url = new URL(route.request().url()); negotiated.push(url);
+    return route.fulfill({ json: { streamUrl: `/fixture.webm?episode=${url.searchParams.get('episode') || 1}`, contentType: 'video/webm', durationSeconds: 60 } });
+  });
+  await page.goto('/?watch=tmdb-tv-42');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /Cast to Chromecast/ }).click();
+  await expect.poll(() => loads.length).toBe(1);
+  await page.keyboard.press('n');
+  await expect.poll(() => loads.length).toBe(2);
+  expect(negotiated.some(url => url.searchParams.get('itemId') === 'tmdb-tv-42' && url.searchParams.get('episode') === '2')).toBe(true);
+});
+
 test('terminal credit skip finishes a partial HLS stream without negotiating an empty tail', async ({page}) => {
   const progress = await fixture(page);
   const playlist = join(directory,'terminal.m3u8');
@@ -175,6 +203,7 @@ test('version changes preserve position and use their own subtitles, trickplay a
 for (const width of [1280, 3840]) {
   test(`TV browser negotiates dynamic ${width}px decoder limits and preserves them on fallback`, async ({ page }) => {
     await fixture(page);
+    await page.context().addCookies([{ name: 'homestream_tv_fixture', value: '1', url: 'http://127.0.0.1:3300' }]);
     await page.addInitScript(maxWidth => {
       Object.defineProperty(navigator, 'mediaCapabilities', { value: {
         decodingInfo: async (config: { video: { width: number; contentType: string } }) => ({

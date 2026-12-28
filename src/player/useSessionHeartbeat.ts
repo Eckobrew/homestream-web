@@ -20,6 +20,7 @@ export interface SessionHeartbeatOptions {
   deviceType?: string;
   isPlaying: boolean;
   positionMs: number;
+  getPositionMs?: () => number;
   durationMs: number;
   canSeek?: boolean;
   canSkipNext?: boolean;
@@ -45,9 +46,21 @@ function getWebDeviceId(): string {
 export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
   const latestRef = useRef(options);
   latestRef.current = options;
+  const sendNowRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!options.active || !options.title) return;
+    if (!options.active) return;
+
+    let offLan = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    let es: EventSource | null = null;
+    const stopRemote = () => {
+      if (offLan) return;
+      offLan = true;
+      if (interval) { clearInterval(interval); interval = null; }
+      es?.close();
+      es = null;
+    };
 
     const seenIds = new Set<string>();
     const dispatchCommand = (cmd: SessionCommand & { id?: string }) => {
@@ -65,8 +78,11 @@ export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
 
     const sendHeartbeat = (isStopped = false) => {
       const current = latestRef.current;
+      if (!isStopped && (!current.title || offLan)) return;
+      const livePosition = current.getPositionMs ? current.getPositionMs() : current.positionMs;
       apiFetch('/api/v1/sessions/heartbeat', {
         method: 'POST',
+        keepalive: isStopped,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           deviceId: getWebDeviceId(),
@@ -78,7 +94,7 @@ export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
           subtitle: current.subtitle || '',
           artworkUrl: current.artworkUrl || '',
           isPlaying: isStopped ? false : current.isPlaying,
-          positionMs: Math.max(0, Math.floor(current.positionMs || 0)),
+          positionMs: Math.max(0, Math.floor(livePosition || 0)),
           durationMs: Math.max(0, Math.floor(current.durationMs || 0)),
           canSeek: Boolean(current.canSeek),
           canSkipNext: Boolean(current.canSkipNext),
@@ -87,8 +103,10 @@ export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
         }),
       })
         .then(async (res) => {
+          if (res.status === 403) { stopRemote(); return; }
           if (!res.ok || isStopped) return;
           const data = await res.json().catch(() => null);
+          if (data?.localNetwork === false) { stopRemote(); return; }
           if (Array.isArray(data?.commands)) {
             for (const cmd of data.commands) {
               dispatchCommand(cmd);
@@ -98,10 +116,10 @@ export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
         .catch(() => {});
     };
 
+    sendNowRef.current = () => sendHeartbeat(false);
     sendHeartbeat(false);
-    const interval = setInterval(() => sendHeartbeat(false), 1500);
+    interval = setInterval(() => sendHeartbeat(false), 1500);
 
-    let es: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       try {
         es = new EventSource(`/api/v1/sessions/commands?deviceId=${encodeURIComponent(getWebDeviceId())}`);
@@ -118,15 +136,25 @@ export function useSessionHeartbeat(options: SessionHeartbeatOptions) {
         };
         es.addEventListener('command', handleEvent);
         es.onmessage = handleEvent;
+        es.onerror = () => {
+          if (offLan) es?.close();
+        };
       } catch {
         // Ignore EventSource errors when remote command stream is unavailable.
       }
     }
 
     return () => {
-      clearInterval(interval);
+      sendNowRef.current = null;
+      if (interval) clearInterval(interval);
       es?.close();
       sendHeartbeat(true);
     };
+  }, [options.active]);
+
+  useEffect(() => {
+    if (options.active && options.title) {
+      sendNowRef.current?.();
+    }
   }, [options.active, options.mediaId, options.mediaType, options.title]);
 }

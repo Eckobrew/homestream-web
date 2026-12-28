@@ -18,12 +18,18 @@ export function TvMusicPlayer({
   queue: TvMusicTrack[];
   startIndex?: number;
 }) {
-  const [index, setIndex] = useState(() => Math.max(0, Math.min(queue.length - 1, startIndex)));
+  const [index, setIndex] = useState(() => Math.max(0, Math.min(Math.max(0, queue.length - 1), startIndex)));
+  const [currentTime, setCurrentTime] = useState(0);
   const [error, setError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const consecutiveErrorsRef = useRef(0);
+
+  useEffect(() => {
+    setIndex(Math.max(0, Math.min(Math.max(0, queue.length - 1), startIndex)));
+    consecutiveErrorsRef.current = 0;
+  }, [queue, startIndex]);
 
   const track = queue[index] || queue[0];
 
@@ -37,7 +43,9 @@ export function TvMusicPlayer({
   const handleNext = useCallback(() => {
     clearSkipTimer();
     if (index + 1 < queue.length) {
+      consecutiveErrorsRef.current = 0;
       setError('');
+      setCurrentTime(0);
       setIndex((i) => i + 1);
     }
   }, [index, queue.length]);
@@ -47,10 +55,13 @@ export function TvMusicPlayer({
     const audio = audioRef.current;
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
+      setCurrentTime(0);
       return;
     }
     if (index > 0) {
+      consecutiveErrorsRef.current = 0;
       setError('');
+      setCurrentTime(0);
       setIndex((i) => i - 1);
     }
   }, [index]);
@@ -136,6 +147,7 @@ export function TvMusicPlayer({
         controls
         autoPlay
         src={track.streamUrl}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onPlay={() => { consecutiveErrorsRef.current = 0; setError(''); }}
         onEnded={handleNext}
         onError={() => {
@@ -162,9 +174,9 @@ export function TvMusicPlayer({
             type="button"
             tabIndex={0}
             onClick={handlePrev}
-            disabled={index === 0}
+            disabled={index === 0 && currentTime <= 3}
             className="tv-btn tv-btn-sec"
-            style={{ fontSize: '18px', padding: '14px 22px', cursor: 'pointer', opacity: index === 0 ? 0.45 : 1 }}
+            style={{ fontSize: '18px', padding: '14px 22px', cursor: 'pointer', opacity: index === 0 && currentTime <= 3 ? 0.45 : 1 }}
           >
             ⏮ Prev
           </button>

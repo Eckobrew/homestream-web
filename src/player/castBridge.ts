@@ -19,7 +19,7 @@ export interface BridgeCastStatus {
 
 export async function fetchCastBridgeDevices(): Promise<BridgeCastDevice[]> {
   try {
-    const res = await fetch('/api/cast-bridge/devices', { credentials: 'include' });
+    const res = await fetch('/api/v1/cast-bridge/devices', { credentials: 'include' });
     if (!res.ok) return [];
     const data = (await res.json()) as { devices?: BridgeCastDevice[] };
     return Array.isArray(data.devices) ? data.devices : [];
@@ -36,7 +36,7 @@ export async function loadCastBridgeMedia(opts: {
   artworkUrl?: string;
   currentTime?: number;
 }): Promise<BridgeCastStatus | null> {
-  const res = await fetch('/api/cast-bridge/load', {
+  const res = await fetch('/api/v1/cast-bridge/load', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -54,7 +54,7 @@ export async function controlCastBridge(
   action: 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'stop',
   value?: number | boolean
 ): Promise<BridgeCastStatus | null> {
-  const res = await fetch('/api/cast-bridge/control', {
+  const res = await fetch('/api/v1/cast-bridge/control', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -69,7 +69,7 @@ export async function controlCastBridge(
 }
 
 export async function fetchCastBridgeStatus(): Promise<BridgeCastStatus | null> {
-  const res = await fetch('/api/cast-bridge/status', { credentials: 'include', cache: 'no-store' });
+  const res = await fetch('/api/v1/cast-bridge/status', { credentials: 'include', cache: 'no-store' });
   if (!res.ok) return null;
   const data = await res.json();
   return data.status ?? null;

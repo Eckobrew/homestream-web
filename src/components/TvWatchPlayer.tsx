@@ -8,6 +8,7 @@ import { browserDecoderParameters } from '@/lib/playback-capabilities';
 import type { SkipSegment } from '@/player/transport';
 import { useSessionHeartbeat } from '@/player/useSessionHeartbeat';
 import { isTerminalCreditSkip } from '@/player/skip-segment';
+import { browserSubtitleSource } from '@/player/subtitle-source';
 
 interface TvSubtitleTrack {
   id?: string;
@@ -29,6 +30,7 @@ interface TrickplayCue {
 
 interface TvWatchPlayerProps {
   itemId: string;
+  title?: string;
   playbackExtra?: Record<string, string | number | undefined>;
   streamSrc: string;
   contentType?: string;
@@ -53,6 +55,7 @@ function parseVttTimestamp(ts: string): number {
 
 export function TvWatchPlayer({
   itemId,
+  title,
   streamSrc,
   isHls,
   poster,
@@ -79,6 +82,7 @@ export function TvWatchPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const logicalOffsetRef = useRef(0);
+  const [subtitleOffsetSec, setSubtitleOffsetSec] = useState(0);
   const terminalPositionRef = useRef<number | null>(null);
   useEffect(() => { terminalPositionRef.current = null; }, [itemId]);
   const pendingSeekRef = useRef<number | null>(null);
@@ -91,6 +95,12 @@ export function TvWatchPlayer({
   const [isPlayingState, setIsPlayingState] = useState(true);
   const [autoplayEpisodes, setAutoplayEpisodes] = useState(true);
   const autoplayRef = useRef(true);
+  const fallbackRef = useRef(fallback); fallbackRef.current = fallback;
+  const skipSegmentsRef = useRef(skipSegments); skipSegmentsRef.current = skipSegments;
+  const durationSecondsRef = useRef(durationSeconds); durationSecondsRef.current = durationSeconds;
+  const nextEpUrlRef = useRef(nextEpUrl); nextEpUrlRef.current = nextEpUrl;
+  const resumeSecondsRef = useRef(resumeSeconds); resumeSecondsRef.current = resumeSeconds;
+  const seekToLogicalRef = useRef<(targetSec: number) => Promise<void>>(async () => {});
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState<number>(() => (subtitles.some((s) => !s.burnIn && s.src) ? 0 : -1));
 
   useEffect(() => {
@@ -126,6 +136,7 @@ export function TvWatchPlayer({
     setActiveStreamSrc(streamSrc);
     setActiveIsHls(isHls);
     logicalOffsetRef.current = 0;
+    setSubtitleOffsetSec(0);
     pendingSeekRef.current = null;
   }, [streamSrc, isHls]);
 
@@ -139,7 +150,7 @@ export function TvWatchPlayer({
       const query = await browserDecoderParameters(type => video.canPlayType(type),
         navigator.mediaCapabilities?.decodingInfo.bind(navigator.mediaCapabilities));
       if (controller.signal.aborted) return;
-      decoderQuery.current = query;
+      decoderQuery.current = new URLSearchParams(query);
       query.set('itemId', itemId);
       query.set('playbackSessionId', playbackSessionId);
       for (const [key, value] of Object.entries(playbackExtra || {})) {
@@ -147,13 +158,14 @@ export function TvWatchPlayer({
       }
       if (fallback) query.set('forceTranscode', 'true');
       if (resumeSeconds > 0) query.set('startTimeTicks', String(Math.floor(resumeSeconds * 10000000)));
-      const response = await fetch(`/api/v1/playback?${query}`, { signal: controller.signal });
-      const data = await response.json();
+      const response = await apiFetch(`/api/v1/playback?${query}`, { signal: controller.signal });
+      const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.streamUrl) throw new Error(data.error || 'Playback is unavailable');
       if (controller.signal.aborted) return;
       const url = String(data.streamUrl).replace(/^\/api\/native\//, '/api/v1/native/');
       const hls = data.transport === 'HLS' || /mpegurl/i.test(data.contentType || '') || url.includes('.m3u8');
       logicalOffsetRef.current = hls ? Number(data.startTimeTicks || 0) / 10000000 : 0;
+      setSubtitleOffsetSec(logicalOffsetRef.current);
       pendingSeekRef.current = Math.max(0, resumeSeconds - logicalOffsetRef.current);
       setSkipSegments(data.skipSegments || []);
       setTrickplayUrl(data.trickplayUrl);
@@ -232,12 +244,15 @@ export function TvWatchPlayer({
       const q = new URLSearchParams(decoderQuery.current || { receiver: 'browser' });
       q.set('itemId', itemId);
       q.set('playbackSessionId', playbackSessionId);
+      for (const [key, value] of Object.entries(playbackExtra || {})) {
+        if (value !== undefined) q.set(key, String(value));
+      }
       if (fallback) q.set('forceTranscode', 'true');
       q.set('startTimeTicks', String(Math.floor(clamped * 10_000_000)));
       if (selectedVersionId) q.set('versionId', selectedVersionId);
       const res = await apiFetch(`/api/v1/playback?${q}`, { signal: controller.signal });
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!controller.signal.aborted && data?.streamUrl) {
         const nextUrl = String(data.streamUrl).startsWith('/api/native/')
           ? String(data.streamUrl).replace('/api/', '/api/v1/')
@@ -253,11 +268,13 @@ export function TvWatchPlayer({
           logicalOffsetRef.current = 0;
           pendingSeekRef.current = clamped;
         }
+        setSubtitleOffsetSec(logicalOffsetRef.current);
         setActiveIsHls(nextIsHls);
         setActiveStreamSrc(nextUrl);
       }
     } catch {}
-  }, [activeIsHls, durationSeconds, isYouTube, itemId, selectedVersionId, fallback, playbackSessionId]);
+  }, [activeIsHls, durationSeconds, isYouTube, itemId, selectedVersionId, fallback, playbackSessionId, playbackExtra]);
+  seekToLogicalRef.current = seekToLogical;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -266,6 +283,7 @@ export function TvWatchPlayer({
     let hls: Hls | null = null;
     let lastReport = 0;
     let stopped = false;
+    let started = false;
 
     const reportProgress = (ending: boolean) => {
       const now = Date.now();
@@ -273,7 +291,8 @@ export function TvWatchPlayer({
       if (ending) stopped = true;
       lastReport = now;
       try {
-        const dur = durationSeconds > 0 ? durationSeconds : (Number.isFinite(video.duration) ? video.duration : 0);
+        const curDur = durationSecondsRef.current;
+        const dur = curDur > 0 ? curDur : (Number.isFinite(video.duration) ? video.duration : 0);
         const cur = terminalPositionRef.current ?? (logicalOffsetRef.current + (video.currentTime || 0));
         const payload = JSON.stringify(
           isYouTube
@@ -300,12 +319,13 @@ export function TvWatchPlayer({
     };
 
     const startPlayback = () => {
+      started = true;
       if (resumePlaying.current) video.play().catch(() => {});
     };
 
     const effectiveResume = pendingSeekRef.current !== null
       ? pendingSeekRef.current
-      : (logicalOffsetRef.current > 0 ? 0 : resumeSeconds);
+      : (logicalOffsetRef.current > 0 ? 0 : resumeSecondsRef.current);
     pendingSeekRef.current = null;
     if (activeIsHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls.isSupported()) {
       hls = new Hls({
@@ -317,7 +337,16 @@ export function TvWatchPlayer({
       hls.loadSource(activeStreamSrc);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, startPlayback);
-      hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) { if (!fallback) setFallback(true); else setPlaybackError('Playback could not start on this device.'); } });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          if (!fallbackRef.current) {
+            setActiveStreamSrc('');
+            setFallback(true);
+          } else {
+            setPlaybackError('Playback could not start on this device.');
+          }
+        }
+      });
     } else {
       hlsRef.current = null;
       video.src = activeStreamSrc;
@@ -346,6 +375,7 @@ export function TvWatchPlayer({
         reportProgress(false);
       }
       if (code === 413) {
+        e.preventDefault();
         video.pause();
         reportProgress(true);
         window.history.back();
@@ -354,7 +384,7 @@ export function TvWatchPlayer({
         e.preventDefault();
         const curLogical = logicalOffsetRef.current + (video.currentTime || 0);
         const nextLogical = Math.max(0, curLogical + (e.key === 'ArrowRight' ? 10 : -10));
-        void seekToLogical(nextLogical);
+        void seekToLogicalRef.current(nextLogical);
         setPreviewTime(nextLogical);
         if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
         previewTimerRef.current = setTimeout(() => setPreviewTime(null), 2500);
@@ -364,18 +394,21 @@ export function TvWatchPlayer({
     const onTimeUpdate = () => {
       reportProgress(false);
       const curLogical = logicalOffsetRef.current + (video.currentTime || 0);
-      const seg = skipSegments.find((s) => curLogical >= s.startSeconds && curLogical < s.endSeconds - 1) || null;
+      const seg = skipSegmentsRef.current.find((s) => curLogical >= s.startSeconds && curLogical < s.endSeconds - 1) || null;
       setActiveSkip(seg);
     };
     const onPause = () => {
       setIsPlayingState(false);
       reportProgress(false);
     };
-    const onPlay = () => setIsPlayingState(true);
+    const onPlay = () => {
+      started = true;
+      setIsPlayingState(true);
+    };
     const onPageHide = () => reportProgress(true);
     const onEnded = () => {
       reportProgress(true);
-      if (autoplayRef.current && nextEpUrl) window.location.href = nextEpUrl;
+      if (autoplayRef.current && nextEpUrlRef.current) window.location.href = nextEpUrlRef.current;
     };
 
     const progressTimer = setInterval(() => reportProgress(false), 10000);
@@ -389,7 +422,7 @@ export function TvWatchPlayer({
 
     return () => {
       clearInterval(progressTimer);
-      resumePlaying.current = !video.paused;
+      if (started) resumePlaying.current = !video.paused;
       window.removeEventListener('keydown', handleKeys);
       window.removeEventListener('pagehide', onPageHide);
       video.removeEventListener('timeupdate', onTimeUpdate);
@@ -399,7 +432,7 @@ export function TvWatchPlayer({
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
       if (hls) hls.destroy();
     };
-  }, [activeIsHls, activeStreamSrc, durationSeconds, isYouTube, itemId, nextEpUrl, resumeSeconds, skipSegments, fallback, playbackSessionId, seekToLogical]);
+  }, [activeIsHls, activeStreamSrc, isYouTube, itemId, playbackSessionId]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -416,11 +449,12 @@ export function TvWatchPlayer({
     active: true,
     mediaId: itemId,
     mediaType: 'video',
-    title: itemId,
+    title: title || itemId,
     deviceName: 'HomeStream TV Web',
     deviceType: 'web',
     isPlaying: isPlayingState,
     positionMs: (logicalOffsetRef.current + (videoRef.current?.currentTime || 0)) * 1000,
+    getPositionMs: () => (logicalOffsetRef.current + (videoRef.current?.currentTime || 0)) * 1000,
     durationMs: durationSeconds * 1000,
     canSeek: true,
     canSkipNext: Boolean(nextEpUrl),
@@ -474,7 +508,7 @@ export function TvWatchPlayer({
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       {playbackError && <p role="alert">{playbackError}</p>}
       <video
-        onError={() => { if (!isYouTube && !fallback) setFallback(true); else setPlaybackError('Playback could not start on this device.'); }}
+        onError={() => { if (!isYouTube && !fallback) { setActiveStreamSrc(''); setFallback(true); } else setPlaybackError('Playback could not start on this device.'); }}
         ref={videoRef}
         id="tv-video"
         controls
@@ -484,16 +518,32 @@ export function TvWatchPlayer({
         poster={poster || ''}
         style={{ width: '100%', height: '100%', backgroundColor: '#000000' }}
       >
-        {subtitles.filter((sub) => !sub.burnIn && sub.src).map((sub, i) => (
-          <track
-            key={sub.id || i}
-            kind="subtitles"
-            src={sub.src}
-            srcLang={sub.language}
-            label={sub.label}
-            default={i === 0}
-          />
-        ))}
+        {subtitles.filter((sub) => !sub.burnIn && sub.src).map((sub, i) => {
+          const baseSrc = browserSubtitleSource(sub.src);
+          let trackSrc = baseSrc;
+          if (subtitleOffsetSec > 0) {
+            try {
+              const u = new URL(baseSrc, 'https://homestream.invalid');
+              const ticks = String(Math.floor(subtitleOffsetSec * 10_000_000));
+              if (u.pathname.endsWith('/parental-resource')) {
+                u.searchParams.set('subtitleStartTicks', ticks);
+              } else {
+                u.searchParams.set('startTimeTicks', ticks);
+              }
+              trackSrc = baseSrc.startsWith('http') ? u.toString() : u.pathname + u.search + u.hash;
+            } catch {}
+          }
+          return (
+            <track
+              key={`${sub.id || i}-${Math.floor(subtitleOffsetSec)}`}
+              kind="subtitles"
+              src={trackSrc}
+              srcLang={sub.language}
+              label={sub.label}
+              default={i === 0}
+            />
+          );
+        })}
         Your TV browser does not support HTML5 video playback.
       </video>
 

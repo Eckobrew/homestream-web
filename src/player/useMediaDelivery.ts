@@ -2,14 +2,19 @@
 import { useEffect, useRef, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react';
 import Hls from 'hls.js';
 type Setter<T> = Dispatch<SetStateAction<T>>;
-export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime,onError,revision,sourceOffset=0}: {
- sourceOffset?:number;revision:unknown;url:string;contentType:string;itemId:string|undefined;resumeSeconds:number;videoRef:RefObject<HTMLVideoElement|null>;hlsRef:MutableRefObject<Hls|null>;setIsLoadingStream:Setter<boolean>;setIsPlaying:Setter<boolean>;setCurrentTime:Setter<number>;onError:()=>void;
+export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime,onError,revision,sourceOffset=0,disabled=false}: {
+ sourceOffset?:number;revision:unknown;url:string;contentType:string;itemId:string|undefined;resumeSeconds:number;videoRef:RefObject<HTMLVideoElement|null>;hlsRef:MutableRefObject<Hls|null>;setIsLoadingStream:Setter<boolean>;setIsPlaying:Setter<boolean>;setCurrentTime:Setter<number>;onError:()=>void;disabled?:boolean;
 }) {
  const error = useRef(onError); error.current=onError;
  const resumePlaying = useRef(true);
  const previousItem = useRef(itemId);
  useEffect(()=>{
-   const video=videoRef.current;if(!url||!video)return;
+   const video=videoRef.current;
+   if(disabled){
+     if(video){video.pause();hlsRef.current?.destroy();hlsRef.current=null;}
+     return;
+   }
+   if(!url||!video)return;
    if (previousItem.current !== itemId) { resumePlaying.current = true; previousItem.current = itemId; }
    const autoplay = resumePlaying.current;
    let disposed=false;let started=false;let failed=false;
@@ -41,9 +46,9 @@ export function useMediaDelivery({url,contentType,itemId,resumeSeconds,videoRef,
      player.loadSource(url);player.attachMedia(video);
    }else{video.src=url;video.load();}
    return()=>{
-     resumePlaying.current = !video.paused;
+     if (started) resumePlaying.current = !video.paused;
      disposed=true;video.removeEventListener('canplay',ready);video.pause();
      hlsRef.current?.destroy();hlsRef.current=null;video.removeAttribute('src');video.load();
    };
- },[url,contentType,itemId,resumeSeconds,revision,sourceOffset,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime]);
+ },[url,contentType,itemId,resumeSeconds,revision,sourceOffset,disabled,videoRef,hlsRef,setIsLoadingStream,setIsPlaying,setCurrentTime]);
 }
