@@ -14,6 +14,7 @@
     "test:playback": "node scripts/test-playback-capabilities.mjs",
     "typecheck": "tsc --noEmit",
     "test:contract": "node scripts/test-contract.mjs",
+    "test:audit": "node scripts/test-audit-regressions.mjs",
     "test:e2e": "playwright test",
     "test:player": "node scripts/test-player.mjs && node scripts/test-media-delivery.mjs && node scripts/test-subtitle-cues.mjs"
   },

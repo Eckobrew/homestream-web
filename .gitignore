@@ -40,6 +40,8 @@ next-env.d.ts
 /data/
 
 .next-mobile-test/
+.next-*/
+._*
 
 playwright-report/
 test-results/
