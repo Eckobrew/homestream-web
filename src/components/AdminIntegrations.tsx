@@ -124,7 +124,13 @@ function IntegrationCard({
           : 'Connection successful' + (data.version ? ' · ' + data.version : '')
       );
       if (action === 'save') {
-        setConfigured(integration.id === 'trakt' ? Boolean(enabled && (secret || credentialSet)) : Boolean(url && (integration.id === 'qbittorrent' || secret || credentialSet)));
+        setConfigured(
+          integration.id === 'trakt'
+            ? Boolean(enabled && (secret || credentialSet))
+            : integration.id === 'tmdb'
+              ? Boolean(secret || credentialSet)
+              : Boolean(url && (integration.id === 'qbittorrent' || secret || credentialSet))
+        );
         window.dispatchEvent(new Event('homestream-integrations-updated'));
         if (secret) setCredentialSet(true);
         setSecret('');
@@ -170,10 +176,10 @@ function IntegrationCard({
               (integration.id as string) === 'spotify'
                 ? 'Spotify Client ID'
                 : (integration.id as string) === 'slskd'
-                  ? 'http://192.168.1.146:5030'
+                  ? 'http://your-server:5030'
                   : (integration.id as string) === 'bookshelf'
-                    ? 'http://192.168.1.146:8787'
-                    : 'http://192.168.1.100:8688'
+                    ? 'http://your-server:8787'
+                    : 'http://your-server:8688'
             }
             className="mt-2 block w-full rounded-lg border border-neutral-700 bg-black/40 p-3 text-white"
           />
@@ -335,8 +341,9 @@ export function AdminIntegrations({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const sec = new URLSearchParams(window.location.search).get('section') as AdminTab | null;
-    if (sec && ['modules', 'libraries', 'playback', 'maintenance', 'downloads', 'system', 'diagnostics'].includes(sec)) {
+    const rawSec = new URLSearchParams(window.location.search).get('section');
+    const sec = rawSec === 'libraries' ? 'media' : (rawSec as AdminTab | null);
+    if (sec && ['modules', 'media', 'playback', 'maintenance', 'downloads', 'system', 'diagnostics'].includes(sec)) {
       setTab(sec);
     }
   }, []);
@@ -356,6 +363,7 @@ export function AdminIntegrations({
   const [moduleSearch, setModuleSearch] = useState('');
   const [systemSubTab, setSystemSubTab] = useState<'all' | 'storage' | 'accounts' | 'sessions'>('all');
   const [commandStatus, setCommandStatus] = useState('');
+  const [featureStatus, setFeatureStatus] = useState('');
   const [featureBusy, setFeatureBusy] = useState(false);
   const [data, setData] = useState<IntegrationsResponse | null>(null);
   const [error, setError] = useState('');
@@ -373,16 +381,16 @@ export function AdminIntegrations({
     const previous = data?.features?.youtubeEnabled !== false;
     setFeatureBusy(true);
     setData(current => current ? { ...current, features: { youtubeEnabled: enabled } } : current);
-    setCommandStatus('Saving YouTube setting…');
+    setFeatureStatus('Saving YouTube setting…');
     try {
       const response = await apiFetch('/api/integrations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ integration: 'youtube', action: 'save', enabled }) });
       if (!response.ok) throw Error('Unable to save YouTube setting');
       setData(previous => previous ? { ...previous, features: { youtubeEnabled: enabled } } : previous);
-      setCommandStatus('YouTube setting saved.');
+      setFeatureStatus('YouTube setting saved.');
       window.dispatchEvent(new Event('homestream-integrations-updated'));
     } catch (error) {
       setData(current => current ? { ...current, features: { youtubeEnabled: previous } } : current);
-      setCommandStatus(error instanceof Error ? error.message : 'Unable to save YouTube setting');
+      setFeatureStatus(error instanceof Error ? error.message : 'Unable to save YouTube setting');
     } finally { setFeatureBusy(false); }
   }
 
@@ -663,7 +671,7 @@ export function AdminIntegrations({
           <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-5">
             <label className="flex items-center gap-3 font-semibold"><input type="checkbox" disabled={featureBusy} checked={data.features?.youtubeEnabled !== false} onChange={event => void setYouTubeEnabled(event.target.checked)} />YouTube section</label>
             <p className="mt-2 text-sm text-neutral-400">Show YouTube in navigation and allow browsing, subscriptions and downloads. Applies to every profile. Movie and show trailers remain available.</p>
-            {commandStatus && <p role="status" className="mt-2 text-sm">{commandStatus}</p>}
+            {featureStatus && <p role="status" className="mt-2 text-sm">{featureStatus}</p>}
           </div>
           <div className="grid md:grid-cols-2 gap-5">
             {filteredIntegrations.map((i) => (

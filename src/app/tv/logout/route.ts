@@ -1,17 +1,8 @@
-import { cookies } from 'next/headers';
-import { redirect } from 'next/navigation';
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
-export async function GET() {
-  const cookieStore = await cookies();
-  cookieStore.delete('homeflix_session');
-  cookieStore.delete('homeflix_profile_id');
-  redirect('/tv/login');
-}
-
-export async function POST() {
-  const cookieStore = await cookies();
-  cookieStore.delete('homeflix_session');
-  cookieStore.delete('homeflix_profile_id');
-  return NextResponse.redirect('/tv/login', { status: 303 });
+export async function POST(request: NextRequest) {
+  const response = NextResponse.redirect(new URL('/tv/login', request.url), 303);
+  response.cookies.set('homeflix_session', '', { path: '/', maxAge: 0 });
+  response.cookies.set('homeflix_profile_id', '', { path: '/', maxAge: 0 });
+  return response;
 }

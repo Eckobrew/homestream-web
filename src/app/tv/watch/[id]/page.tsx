@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Metadata } from 'next';
-import { fetchTvMedia, fetchTvSubtitles } from '@/lib/tv-api';
+import { fetchTvMedia, fetchTvSubtitles, requireTvAuth } from '@/lib/tv-api';
 import { TvWatchPlayer } from '@/components/TvWatchPlayer';
 
 export const revalidate = 0;
@@ -25,6 +25,7 @@ export default async function TvWatchPage({
     streamUrl?: string;
   }>;
 }) {
+  await requireTvAuth();
   const { id } = await params;
   const sp = await searchParams;
 
@@ -35,19 +36,24 @@ export default async function TvWatchPage({
   let media: any = null;
 
   if (isYouTube) {
-    const localStream = sp.streamUrl && sp.streamUrl.startsWith('/api/')
+    const safeYoutubeStream = sp.streamUrl && /^\/api\/(?:v1\/)?youtube\/stream-(?:local|video)\?/.test(sp.streamUrl)
       ? (sp.streamUrl.startsWith('/api/v1/') ? sp.streamUrl : sp.streamUrl.replace(/^\/api\//, '/api/v1/'))
       : null;
     playback = {
-      streamUrl: localStream || `/api/v1/youtube/stream-video?videoId=${encodeURIComponent(id)}`,
+      streamUrl: safeYoutubeStream || `/api/v1/youtube/stream-video?videoId=${encodeURIComponent(id)}`,
       contentType: 'video/mp4',
     };
   } else {
+    const positiveInt = (value?: string) => {
+      if (!value || !/^\d+$/.test(value)) return undefined;
+      const n = Number(value);
+      return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+    };
     const extra = {
-      tmdbId: sp.tmdbId ? Number(sp.tmdbId) : undefined,
-      type: sp.type,
-      season: sp.season ? Number(sp.season) : undefined,
-      episode: sp.episode ? Number(sp.episode) : undefined,
+      tmdbId: positiveInt(sp.tmdbId),
+      type: sp.type === 'tv' ? 'tv' : sp.type === 'movie' ? 'movie' : undefined,
+      season: positiveInt(sp.season),
+      episode: positiveInt(sp.episode),
       title: sp.title,
     };
 
@@ -68,7 +74,7 @@ export default async function TvWatchPage({
         <p style={{ color: '#cccccc', margin: '20px 0' }}>
           HomeStream could not prepare a playable stream for this title. If this is a torrent, the swarm may need a moment to connect.
         </p>
-        <a href={`/tv/media/${id}`} className="tv-btn tv-btn-play" tabIndex={0}>
+        <a href={`/tv/media/${encodeURIComponent(id)}`} className="tv-btn tv-btn-play" tabIndex={0}>
           ◀ Back to Details
         </a>
       </div>
@@ -93,6 +99,7 @@ export default async function TvWatchPage({
       <TvWatchPlayer
         key={id}
         itemId={id}
+        title={media?.title || sp.title || id}
         playbackExtra={playback.playbackExtra}
         streamSrc={streamSrc}
         contentType={playback.contentType}

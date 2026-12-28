@@ -5,7 +5,7 @@ import { mediaDetailPath, mediaPlayPath } from '@/lib/seo-routes';
 export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const siteUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://homeflix.eckonet.uk').replace(/\/+$/, '');
+  const siteUrl = (process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
   const lastModified = new Date();
 
   const staticRoutes: MetadataRoute.Sitemap = [

@@ -101,6 +101,9 @@ export const viewport: Viewport = {
   themeColor: '#141414',
 };
 
+const rawCastAppId = process.env.NEXT_PUBLIC_CAST_RECEIVER_APP_ID || '';
+const castReceiverAppId = /^[A-Fa-f0-9]{8}$/.test(rawCastAppId) ? rawCastAppId : 'CC1AD845';
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -109,7 +112,6 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark bg-[#141414]">
       <head>
-        <meta name="theme-color" content="#141414" />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
@@ -152,7 +154,7 @@ export default function RootLayout({
                   window.__castFrameworkReady = true;
                   try {
                     window.cast.framework.CastContext.getInstance().setOptions({
-                      receiverApplicationId: ${JSON.stringify(process.env.NEXT_PUBLIC_CAST_RECEIVER_APP_ID || 'CC1AD845')},
+                      receiverApplicationId: ${JSON.stringify(castReceiverAppId)},
                       autoJoinPolicy: 'origin_scoped'
                     });
                   } catch (e) {
@@ -163,15 +165,15 @@ export default function RootLayout({
             `,
           }}
         />
-        <Script
-          src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"
-          strategy="lazyOnload"
-        />
       </head>
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-[#141414] text-white`}
         style={{ backgroundColor: '#141414', color: '#ffffff' }}
       >
+        <Script
+          src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"
+          strategy="lazyOnload"
+        />
         <ProfileProvider>
           <PwaRegistrar />
           {children}

@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Metadata } from 'next';
-import { fetchTvMedia, getBackendUrl } from '@/lib/tv-api';
+import { fetchTvMedia, getBackendUrl, getForwardedHeaders, requireTvAuth } from '@/lib/tv-api';
 import { notFound, redirect } from 'next/navigation';
 
 export const revalidate = 0;
@@ -10,20 +10,25 @@ export const metadata: Metadata = {
 
 async function requestMediaAction(formData: FormData) {
   'use server';
+  await requireTvAuth();
   const mediaId = Number(formData.get('mediaId'));
-  const mediaType = formData.get('mediaType') as 'movie' | 'tv';
-  const currentPath = formData.get('currentPath') as string;
+  const mediaType = formData.get('mediaType') === 'tv' ? 'tv' : 'movie';
+  const rawPath = String(formData.get('currentPath') || '');
+  const safePath = /^\/tv\/media\/[^/?#]+$/.test(rawPath) ? rawPath : '/tv';
 
-  if (mediaId && mediaType) {
+  let ok = false;
+  if (Number.isInteger(mediaId) && mediaId > 0) {
     try {
-      await fetch(`${getBackendUrl()}/api/v1/request`, {
+      const hdrs = await getForwardedHeaders();
+      const res = await fetch(`${getBackendUrl()}/api/v1/request`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...hdrs, 'Content-Type': 'application/json' },
         body: JSON.stringify({ mediaId, mediaType }),
       });
+      ok = res.ok;
     } catch {}
   }
-  redirect(`${currentPath}?requested=1`);
+  redirect(ok ? `${safePath}?requested=1` : safePath);
 }
 
 export default async function TvMediaDetailPage({
@@ -46,7 +51,8 @@ export default async function TvMediaDetailPage({
   const isAvailable = Boolean(item.isAvailable || item.source === 'native' || String(item.id || '').startsWith('nat-'));
   const tmdbId = item.tmdbId || (id.startsWith('tmdb-') ? Number(id.replace(/^tmdb-(?:movie-|tv-)?/, '')) : 0);
 
-  const torrentMovieUrl = `/tv/watch/${id}?torrent=1&tmdbId=${tmdbId || ''}&type=movie&title=${encodeURIComponent(item.title || '')}`;
+  const encodedId = encodeURIComponent(id);
+  const torrentMovieUrl = `/tv/watch/${encodedId}?torrent=1&tmdbId=${tmdbId || ''}&type=movie&title=${encodeURIComponent(item.title || '')}`;
 
   return (
     <div>
@@ -86,7 +92,7 @@ export default async function TvMediaDetailPage({
             {isMovie ? (
               <>
                 {isAvailable && (
-                  <a href={`/tv/watch/${item.id}`} className="tv-btn tv-btn-play" tabIndex={0}>
+                  <a href={`/tv/watch/${encodeURIComponent(String(item.id))}`} className="tv-btn tv-btn-play" tabIndex={0}>
                     ▶ Play Movie
                   </a>
                 )}
@@ -98,12 +104,12 @@ export default async function TvMediaDetailPage({
             ) : episodes.length > 0 ? (
               <>
                 {isAvailable && (
-                  <a href={`/tv/watch/${episodes[0].id}`} className="tv-btn tv-btn-play" tabIndex={0}>
+                  <a href={`/tv/watch/${encodeURIComponent(String(episodes[0].id))}`} className="tv-btn tv-btn-play" tabIndex={0}>
                     ▶ Play Next (S{episodes[0].seasonNumber} E{episodes[0].episodeNumber})
                   </a>
                 )}
                 <a
-                  href={`/tv/watch/${id}?torrent=1&tmdbId=${tmdbId || ''}&type=tv&season=${episodes[0].seasonNumber || 1}&episode=${episodes[0].episodeNumber || 1}&title=${encodeURIComponent(item.title || '')}`}
+                  href={`/tv/watch/${encodedId}?torrent=1&tmdbId=${tmdbId || ''}&type=tv&season=${episodes[0].seasonNumber || 1}&episode=${episodes[0].episodeNumber || 1}&title=${encodeURIComponent(item.title || '')}`}
                   className="tv-btn"
                   tabIndex={0}
                   style={{ backgroundColor: '#2563eb', color: '#ffffff' }}
@@ -118,7 +124,7 @@ export default async function TvMediaDetailPage({
               <form action={requestMediaAction} style={{ margin: 0, display: 'inline' }}>
                 <input type="hidden" name="mediaId" value={tmdbId} />
                 <input type="hidden" name="mediaType" value={isMovie ? 'movie' : 'tv'} />
-                <input type="hidden" name="currentPath" value={`/tv/media/${id}`} />
+                <input type="hidden" name="currentPath" value={`/tv/media/${encodedId}`} />
                 <button type="submit" className="tv-btn" tabIndex={0} style={{ backgroundColor: '#374151', color: '#ffffff', cursor: 'pointer' }}>
                   📥 Request Download
                 </button>
@@ -138,7 +144,7 @@ export default async function TvMediaDetailPage({
           <h2 className="tv-section-title">Episodes ({episodes.length})</h2>
           <div>
             {episodes.map((ep) => {
-              const epTorrentUrl = `/tv/watch/${id}?torrent=1&tmdbId=${tmdbId || ''}&type=tv&season=${ep.seasonNumber || 1}&episode=${ep.episodeNumber || 1}&title=${encodeURIComponent(item.title || '')}`;
+              const epTorrentUrl = `/tv/watch/${encodedId}?torrent=1&tmdbId=${tmdbId || ''}&type=tv&season=${ep.seasonNumber || 1}&episode=${ep.episodeNumber || 1}&title=${encodeURIComponent(item.title || '')}`;
               return (
                 <div
                   key={ep.id}
@@ -164,7 +170,7 @@ export default async function TvMediaDetailPage({
                   </div>
                   <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
                     {isAvailable && (
-                      <a href={`/tv/watch/${ep.id}`} className="tv-btn tv-btn-play" tabIndex={0} style={{ padding: '8px 16px', fontSize: '14px' }}>
+                      <a href={`/tv/watch/${encodeURIComponent(String(ep.id))}`} className="tv-btn tv-btn-play" tabIndex={0} style={{ padding: '8px 16px', fontSize: '14px' }}>
                         ▶ Play
                       </a>
                     )}

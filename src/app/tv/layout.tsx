@@ -15,15 +15,16 @@ export default async function TvLayout({ children }: { children: React.ReactNode
   const isLoginPage = pathname === '/tv/login';
   const isProfilesPage = pathname === '/tv/profiles';
 
-  const [auth, profileData] = await Promise.all([
-    fetchTvAuth(),
-    fetchTvProfiles(),
-  ]);
+  const auth = await fetchTvAuth();
 
-  // If external user requires auth and is not yet authenticated, redirect to /tv/login
+  // If external user requires auth and is not yet authenticated, redirect to /tv/login before loading profile data
   if (auth.requiresAuth && !auth.isAuthenticated && !isLoginPage) {
     redirect('/tv/login');
   }
+
+  const profileData = auth.isAuthenticated
+    ? await fetchTvProfiles()
+    : { profiles: [], needsSetup: false, canSwitchProfile: false, isExternal: !auth.isLocalOrTailscale };
 
   // If authenticated account has 0 profiles, send to /tv/profiles for First Profile setup
   if (auth.isAuthenticated && profileData.needsSetup && !isLoginPage && !isProfilesPage) {
@@ -75,13 +76,15 @@ export default async function TvLayout({ children }: { children: React.ReactNode
                   👤 {auth.user.name}
                 </span>
               )}
-              <a href="/tv/logout" className="tv-nav-link" tabIndex={0} style={{ backgroundColor: '#4a1515', color: '#ffaaaa' }}>
-                Sign Out
-              </a>
+              <form action="/tv/logout" method="POST" style={{ display: 'inline', margin: 0 }}>
+                <button type="submit" className="tv-nav-link" tabIndex={0} style={{ backgroundColor: '#4a1515', color: '#ffaaaa', border: 'none', cursor: 'pointer', font: 'inherit' }}>
+                  Sign Out
+                </button>
+              </form>
             </>
           )}
 
-          <a href="/" className="tv-nav-link" tabIndex={0} style={{ backgroundColor: '#222222', color: '#777777' }}>
+          <a href="/?mode=desktop" className="tv-nav-link" tabIndex={0} style={{ backgroundColor: '#222222', color: '#777777' }}>
             Exit TV
           </a>
         </nav>
@@ -96,10 +99,13 @@ export default async function TvLayout({ children }: { children: React.ReactNode
           __html: `
             (function() {
               window.addEventListener('keydown', function(e) {
+                if (e.defaultPrevented) return;
                 var code = e.keyCode || e.which;
                 // Tizen Return / Back (10009), WebOS Back (461), Esc (27)
                 if (code === 10009 || code === 27 || code === 461) {
-                  if (window.location.pathname !== '/tv') {
+                  var p = window.location.pathname;
+                  if (p.indexOf('/tv/watch/') === 0 || p.indexOf('/tv/music/play') === 0) return;
+                  if (p !== '/tv') {
                     e.preventDefault();
                     window.history.back();
                   }
@@ -109,7 +115,7 @@ export default async function TvLayout({ children }: { children: React.ReactNode
               // Initial focus on first interactive element for D-pad navigation
               window.addEventListener('DOMContentLoaded', function() {
                 var first = document.querySelector('a, button, input, [tabindex="0"]');
-                if (first && !document.activeElement) {
+                if (first && (!document.activeElement || document.activeElement === document.body)) {
                   first.focus();
                 }
               });

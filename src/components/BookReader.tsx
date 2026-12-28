@@ -1,5 +1,7 @@
 'use client';
 
+import { sanitizeEpubDocument } from '@/lib/epub-security';
+
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { apiFetch } from '@/api/client';
 import type { BookItem, BookProgress } from '@/types';
@@ -40,6 +42,7 @@ export function BookReader({
   const [locationLabel, setLocationLabel] = useState<string>('');
   const [turnAnim, setTurnAnim] = useState<'next' | 'prev' | null>(null);
   const turnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turnStepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [wide, setWide] = useState(false);
   const [pdfArea, setPdfArea] = useState({ width: 0, height: 0 });
   const pdfAreaRef = useRef<HTMLDivElement>(null);
@@ -74,6 +77,7 @@ export function BookReader({
     return () => {
       media.removeEventListener('change', update);
       if (turnTimerRef.current) clearTimeout(turnTimerRef.current);
+      if (turnStepTimerRef.current) clearTimeout(turnStepTimerRef.current);
     };
   }, []);
 
@@ -123,8 +127,9 @@ export function BookReader({
 
     setTurnAnim(forward ? 'next' : 'prev');
     if (turnTimerRef.current) clearTimeout(turnTimerRef.current);
+    if (turnStepTimerRef.current) clearTimeout(turnStepTimerRef.current);
 
-    setTimeout(() => {
+    turnStepTimerRef.current = setTimeout(() => {
       void (async () => {
         try {
           if (format === 'pdf') setPdfPage(nextPdfPage);
@@ -147,12 +152,13 @@ export function BookReader({
   useEffect(() => {
     if (format !== 'epub') return;
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
 
     (async () => {
       try {
-        const res = await apiFetch(fileUrl(false));
+        const res = await apiFetch(fileUrl(false), { signal: controller.signal });
         if (!res.ok) throw new Error(`Could not load book (${res.status})`);
         const buf = await res.arrayBuffer();
         if (cancelled || !epubContainerRef.current) return;
@@ -171,6 +177,9 @@ export function BookReader({
           flow: 'paginated',
         });
         renditionRef.current = rendition;
+
+        // Sanitize inert chapters before serialization into browser frames.
+        epubBook.spine.hooks.content.register(sanitizeEpubDocument);
 
         rendition.themes.default({
           html: { background: '#f7f1e3 !important' },
@@ -277,6 +286,7 @@ export function BookReader({
 
     return () => {
       cancelled = true;
+      controller.abort();
       try {
         renditionRef.current?.destroy?.();
         bookInstanceRef.current?.destroy?.();
@@ -290,12 +300,13 @@ export function BookReader({
   useEffect(() => {
     if (format !== 'pdf') return;
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
 
     (async () => {
       try {
-        const res = await apiFetch(fileUrl(false));
+        const res = await apiFetch(fileUrl(false), { signal: controller.signal });
         if (!res.ok) throw new Error(`Could not load PDF (${res.status})`);
         const buf = await res.arrayBuffer();
         if (cancelled) return;
@@ -306,9 +317,14 @@ export function BookReader({
           'pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url
         ).toString();
         const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
-        if (cancelled) return;
+        if (cancelled) {
+          try { await (doc as any).destroy?.(); } catch {}
+          return;
+        }
         pdfDocRef.current = doc;
-        setPdfTotal(doc.numPages || 1);
+        const totalPages = Math.max(1, doc.numPages || 1);
+        setPdfTotal(totalPages);
+        setPdfPage((prev) => Math.min(totalPages, Math.max(1, prev)));
         setLoading(false);
       } catch (err: any) {
         if (!cancelled) {
@@ -320,11 +336,13 @@ export function BookReader({
 
     return () => {
       cancelled = true;
+      controller.abort();
       try {
         pdfDocRef.current?.destroy?.();
       } catch {
         // ignore
       }
+      pdfDocRef.current = null;
     };
   }, [format, fileUrl]);
 
@@ -342,6 +360,7 @@ export function BookReader({
   useEffect(() => {
     if (format !== 'pdf' || !pdfDocRef.current || loading || pdfArea.width <= 24 || pdfArea.height <= 0) return;
     let cancelled = false;
+    const activeTasks: Array<{ cancel?: () => void }> = [];
     const doc = pdfDocRef.current;
 
     const renderPage = async (pageNum: number, canvas: HTMLCanvasElement | null) => {
@@ -357,16 +376,21 @@ export function BookReader({
       const maxHeight = pdfArea.height;
       const maxWidth = (pdfArea.width - (wide ? 24 : 0)) / pagesPerTurn;
       const scale = Math.min(maxWidth / baseViewport.width, maxHeight / baseViewport.height);
-      const viewport = page.getViewport({ scale });
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const viewport = page.getViewport({ scale: scale * dpr });
       const buffer = document.createElement('canvas');
       buffer.width = viewport.width;
       buffer.height = viewport.height;
       const context = buffer.getContext('2d');
       if (!context) return;
-      await page.render({ canvas: buffer, canvasContext: context, viewport }).promise;
+      const task = page.render({ canvas: buffer, canvasContext: context, viewport });
+      activeTasks.push(task);
+      await task.promise;
       if (cancelled) return;
       canvas.width = buffer.width;
       canvas.height = buffer.height;
+      canvas.style.width = `${Math.round(viewport.width / dpr)}px`;
+      canvas.style.height = `${Math.round(viewport.height / dpr)}px`;
       canvas.getContext('2d')?.drawImage(buffer, 0, 0);
     };
 
@@ -390,6 +414,9 @@ export function BookReader({
 
     return () => {
       cancelled = true;
+      for (const task of activeTasks) {
+        try { task.cancel?.(); } catch {}
+      }
     };
   }, [format, pdfPage, pdfTotal, loading, persistProgress, pagesPerTurn, wide, pdfArea]);
 
@@ -397,7 +424,10 @@ export function BookReader({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       else if (e.key === 'ArrowLeft') goPrev();
-      else if (e.key === 'ArrowRight' || e.key === ' ') goNext();
+      else if (e.key === 'ArrowRight' || e.key === ' ') {
+        if (e.key === ' ') e.preventDefault();
+        goNext();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

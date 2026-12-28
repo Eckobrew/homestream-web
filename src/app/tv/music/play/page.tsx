@@ -64,8 +64,9 @@ export default async function TvMusicPlayPage({
     }
   }
 
-  if (queue.length === 0 && streamUrl) {
-    queue = [{ title, artist, album, cover, streamUrl }];
+  if (queue.length === 0 && streamUrl && /^\/api\/(?:v1\/)?music\/stream\?/.test(streamUrl)) {
+    const safeCover = cover && /^\/api\/(?:v1\/)?music\/artwork\?/.test(cover) ? cover : '';
+    queue = [{ title, artist, album, cover: safeCover, streamUrl }];
   }
 
   const startIndex = Math.max(0, Number(index || 0) || 0);

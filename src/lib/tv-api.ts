@@ -1,45 +1,42 @@
 import { subtitleOptionLabel } from '@/player/subtitle-options';
 import { cookies, headers } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { isIP } from 'node:net';
 import { MediaItem } from '@/types';
 
 export function getBackendUrl(): string {
   return process.env.HOMESTREAM_BACKEND_URL || 'http://127.0.0.1:3001';
 }
 
-function isLocalOrTailscaleIp(ip: string): boolean {
-  const clean = (ip || '').replace(/^::ffff:/i, '').split(',')[0].trim().toLowerCase();
-  if (!clean) return false;
-  if (clean === '::1' || clean === '127.0.0.1' || clean === 'localhost') return true;
-  const rawAllowlist = (process.env.HOMESTREAM_TRUSTED_CLIENT_IPS || '').trim();
-  if (rawAllowlist) {
-    const allowed = new Set(
-      rawAllowlist
-        .split(',')
-        .map(item => item.trim().replace(/^::ffff:/i, '').toLowerCase())
-        .filter(Boolean)
-    );
-    return allowed.has(clean);
+function sanitizeForwardedFor(raw: string | null): string {
+  if (!raw) return '0.0.0.0';
+  const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => !isIP(p.replace(/^::ffff:/i, '')))) {
+    return '0.0.0.0';
   }
-  const parts = clean.split('.').map(Number);
-  if (parts.length === 4 && parts.every(p => !isNaN(p) && p >= 0 && p <= 255)) {
-    const [a, b] = parts;
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-  }
-  return /^(fc|fd)/.test(clean) || /^fe[89ab]/.test(clean);
+  return parts.join(', ');
 }
 
 export async function getForwardedHeaders(): Promise<Record<string, string>> {
+  const hdrs: Record<string, string> = {
+    Accept: 'application/json',
+    'x-forwarded-for': '0.0.0.0',
+  };
+  try {
+    const headerList = await headers();
+    // Always send x-forwarded-for so loopback calls to the backend never elevate to local admin.
+    hdrs['x-forwarded-for'] = sanitizeForwardedFor(headerList.get('x-forwarded-for'));
+    const proto = headerList.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    if (proto === 'http' || proto === 'https') hdrs['x-forwarded-proto'] = proto;
+    const origin = headerList.get('origin');
+    if (origin) hdrs.origin = origin;
+  } catch {}
   try {
     const cookieStore = await cookies();
     const cookieHeader = cookieStore.toString();
-    return {
-      Accept: 'application/json',
-      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-    };
-  } catch {
-    return { Accept: 'application/json' };
-  }
+    if (cookieHeader) hdrs.Cookie = cookieHeader;
+  } catch {}
+  return hdrs;
 }
 
 export async function fetchTvAuth(): Promise<{
@@ -50,42 +47,44 @@ export async function fetchTvAuth(): Promise<{
   canManageIntegrations?: boolean;
 }> {
   try {
-    const cookieStore = await cookies();
-    const sessionCookie = cookieStore.get('homeflix_session')?.value;
-    const headerList = await headers();
-    const forwardedFor = headerList.get('x-forwarded-for') || '';
-    const isLocal = isLocalOrTailscaleIp(forwardedFor);
-
-    const hdrs: Record<string, string> = { Accept: 'application/json' };
-    if (sessionCookie) hdrs.Cookie = `homeflix_session=${sessionCookie}`;
-
+    const hdrs = await getForwardedHeaders();
     const res = await fetch(`${getBackendUrl()}/api/v1/auth`, {
       cache: 'no-store',
       headers: hdrs,
     });
     if (res.ok) {
       const data = await res.json();
-      const hasAuth = Boolean(data.isAuthenticated && sessionCookie);
+      const isAuthenticated = Boolean(data.isAuthenticated);
       return {
-        requiresAuth: !isLocal && !hasAuth,
-        isLocalOrTailscale: isLocal,
-        isAuthenticated: isLocal || hasAuth,
+        requiresAuth: Boolean(data.requiresAuth ?? !isAuthenticated),
+        isLocalOrTailscale: Boolean(data.isLocalOrTailscale),
+        isAuthenticated,
         user: data.user,
-        canManageIntegrations: isLocal || Boolean(data.canManageIntegrations),
+        canManageIntegrations: Boolean(data.canManageIntegrations),
       };
     }
     return {
-      requiresAuth: !isLocal && !sessionCookie,
-      isLocalOrTailscale: isLocal,
-      isAuthenticated: isLocal || Boolean(sessionCookie),
+      requiresAuth: true,
+      isLocalOrTailscale: false,
+      isAuthenticated: false,
+      canManageIntegrations: false,
     };
   } catch {
     return {
-      requiresAuth: false,
-      isLocalOrTailscale: true,
-      isAuthenticated: true,
+      requiresAuth: true,
+      isLocalOrTailscale: false,
+      isAuthenticated: false,
+      canManageIntegrations: false,
     };
   }
+}
+
+export async function requireTvAuth() {
+  const auth = await fetchTvAuth();
+  if (auth.requiresAuth && !auth.isAuthenticated) {
+    redirect('/tv/login');
+  }
+  return auth;
 }
 
 export async function fetchTvProfiles(): Promise<{

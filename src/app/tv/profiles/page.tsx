@@ -2,66 +2,83 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { fetchTvProfiles, fetchTvAuth, getBackendUrl } from '@/lib/tv-api';
+import { fetchTvProfiles, fetchTvAuth, getBackendUrl, getForwardedHeaders, requireTvAuth } from '@/lib/tv-api';
 
 export const metadata: Metadata = {
   title: { absolute: "Who's Watching? · HomeStream TV" },
   robots: { index: false, follow: false },
 };
 
+async function forwardBackendCookies(res: Response, isHttps: boolean) {
+  const cookieStore = await cookies();
+  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  for (const raw of setCookies) {
+    const [pair] = raw.split(';');
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const val = decodeURIComponent(pair.slice(eq + 1).trim());
+    if (name === 'homeflix_session') {
+      cookieStore.set('homeflix_session', val, {
+        path: '/',
+        maxAge: 30 * 24 * 60 * 60,
+        sameSite: 'lax',
+        httpOnly: true,
+        secure: isHttps,
+      });
+    } else if (name === 'homeflix_profile_id') {
+      cookieStore.set('homeflix_profile_id', val, {
+        path: '/',
+        maxAge: 31536000,
+        sameSite: 'lax',
+        httpOnly: false,
+        secure: isHttps,
+      });
+    }
+  }
+}
+
 async function selectProfile(formData: FormData) {
   'use server';
-  const profileId = formData.get('profileId') as string;
+  await requireTvAuth();
+  const profileId = String(formData.get('profileId') || '').trim();
   if (profileId) {
-    const cookieStore = await cookies();
-    const session = cookieStore.get('homeflix_session')?.value;
-    await fetch(`${getBackendUrl()}/api/v1/profiles`, {
+    const profileData = await fetchTvProfiles();
+    if (!profileData.profiles.some((p) => p.id === profileId)) {
+      redirect('/tv/profiles');
+    }
+    const hdrs = await getForwardedHeaders();
+    const isHttps = hdrs['x-forwarded-proto'] === 'https';
+    const res = await fetch(`${getBackendUrl()}/api/v1/profiles`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(session ? { Cookie: `homeflix_session=${session}` } : {}),
-      },
+      headers: { ...hdrs, 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'select', profileId }),
     }).catch(() => null);
-    cookieStore.set('homeflix_profile_id', profileId, {
-      path: '/',
-      maxAge: 31536000,
-      sameSite: 'lax',
-      httpOnly: false,
-    });
+    if (res?.ok) {
+      await forwardBackendCookies(res, isHttps);
+    }
   }
   redirect('/tv');
 }
 
 async function createProfile(formData: FormData) {
   'use server';
+  await requireTvAuth();
   const name = ((formData.get('name') as string) || '').trim();
   const isKids = formData.get('isKids') === 'on';
   if (!name) {
     redirect('/tv/profiles');
   }
-  const cookieStore = await cookies();
-  const session = cookieStore.get('homeflix_session')?.value;
+  const hdrs = await getForwardedHeaders();
+  const isHttps = hdrs['x-forwarded-proto'] === 'https';
   const res = await fetch(`${getBackendUrl()}/api/v1/profiles`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(session ? { Cookie: `homeflix_session=${session}` } : {}),
-    },
+    headers: { ...hdrs, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'create', name, isKids }),
   }).catch(() => null);
 
   if (res?.ok) {
-    const data = await res.json().catch(() => null);
-    const createdId = data?.profile?.id;
-    if (createdId) {
-      cookieStore.set('homeflix_profile_id', createdId, {
-        path: '/',
-        maxAge: 31536000,
-        sameSite: 'lax',
-        httpOnly: false,
-      });
-    }
+    await forwardBackendCookies(res, isHttps);
   }
   redirect('/tv');
 }
@@ -161,7 +178,6 @@ export default async function TvProfilesPage() {
                 type="submit"
                 tabIndex={0}
                 style={{
-                  background: 'none',
                   border: 'none',
                   padding: '16px',
                   cursor: 'pointer',

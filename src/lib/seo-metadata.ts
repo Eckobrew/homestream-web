@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import type { MediaItem } from '@/types';
 
-const FALLBACK_URL = 'https://homeflix.eckonet.uk';
+const FALLBACK_URL = 'http://localhost:3000';
 
 export function siteBaseUrl(): string {
   return (process.env.NEXT_PUBLIC_APP_URL || FALLBACK_URL).replace(/\/+$/, '');

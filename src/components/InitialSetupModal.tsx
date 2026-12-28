@@ -549,7 +549,7 @@ export const InitialSetupModal: React.FC<InitialSetupModalProps> = ({
                   </label>
                   <input
                     type="url"
-                    placeholder="http://192.168.1.146:7878"
+                    placeholder="http://your-server:7878"
                     value={radarrUrl}
                     onChange={(e) => setRadarrUrl(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-lg bg-neutral-900 border border-neutral-700/80 text-white text-sm focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 placeholder-neutral-500"
@@ -646,7 +646,7 @@ export const InitialSetupModal: React.FC<InitialSetupModalProps> = ({
                   </label>
                   <input
                     type="url"
-                    placeholder="http://192.168.1.146:8989"
+                    placeholder="http://your-server:8989"
                     value={sonarrUrl}
                     onChange={(e) => setSonarrUrl(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-lg bg-neutral-900 border border-neutral-700/80 text-white text-sm focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 placeholder-neutral-500"

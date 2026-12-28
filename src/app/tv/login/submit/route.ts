@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBackendUrl } from '@/lib/tv-api';
+import { getBackendUrl, getForwardedHeaders } from '@/lib/tv-api';
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,10 +14,18 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const fwd = await getForwardedHeaders();
+    const reqProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+      || (request.nextUrl.protocol === 'https:' ? 'https' : 'http');
+    const isHttps = reqProto === 'https';
+
     const res = await fetch(`${getBackendUrl()}/api/v1/auth`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-forwarded-for': fwd['x-forwarded-for'] || '0.0.0.0',
+        'x-forwarded-proto': reqProto,
+        ...(fwd.origin ? { origin: fwd.origin } : { origin: request.nextUrl.origin }),
       },
       body: JSON.stringify({
         username: username.trim(),
@@ -39,30 +47,34 @@ export async function POST(request: NextRequest) {
       headers: { Location: data.needsProfileSetup ? '/tv/profiles' : '/tv' },
     });
 
-    const setCookieHeader = res.headers.get('set-cookie');
-    if (setCookieHeader) {
-      const matchSession = /homeflix_session=([^;]+)/.exec(setCookieHeader);
-      if (matchSession) {
-        response.cookies.set('homeflix_session', matchSession[1], {
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const raw of setCookies) {
+      const [pair] = raw.split(';');
+      const eq = pair.indexOf('=');
+      if (eq <= 0) continue;
+      const name = pair.slice(0, eq).trim();
+      const value = decodeURIComponent(pair.slice(eq + 1).trim());
+      if (name === 'homeflix_session') {
+        response.cookies.set('homeflix_session', value, {
           path: '/',
-          maxAge: 31536000,
+          maxAge: 30 * 24 * 60 * 60,
           sameSite: 'lax',
-          httpOnly: false,
+          httpOnly: true,
+          secure: isHttps,
         });
-      }
-      const matchProfile = /homeflix_profile_id=([^;]+)/.exec(setCookieHeader);
-      if (matchProfile) {
-        response.cookies.set('homeflix_profile_id', matchProfile[1], {
+      } else if (name === 'homeflix_profile_id') {
+        response.cookies.set('homeflix_profile_id', value, {
           path: '/',
-          maxAge: 31536000,
+          maxAge: 30 * 24 * 60 * 60,
           sameSite: 'lax',
           httpOnly: false,
+          secure: isHttps,
         });
       }
     }
 
     return response;
-  } catch (err: any) {
+  } catch {
     return new NextResponse(null, {
       status: 303,
       headers: { Location: '/tv/login?error=Server%20connection%20failed' },
