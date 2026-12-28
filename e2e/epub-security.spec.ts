@@ -22,6 +22,7 @@ test('EPUB policy blocks external resources, refreshes, forms and scripts before
   }, { source: sanitizeEpubDocument.toString() });
   await page.evaluate(html => {
     const frame = document.createElement('iframe'); frame.id = 'epub-security-test';
+    frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:#fff;';
     frame.srcdoc = html; document.body.append(frame);
   }, sanitized);
   const chapter = page.frameLocator('#epub-security-test');
