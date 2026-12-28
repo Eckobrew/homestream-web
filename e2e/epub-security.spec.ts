@@ -4,7 +4,7 @@ import { sanitizeEpubDocument } from '../src/lib/epub-security';
 test('EPUB policy blocks external resources, refreshes, forms and scripts before the chapter loads', async ({ page }) => {
   const requests: string[] = [];
   await page.route('https://epub-untrusted.invalid/**', route => { requests.push(route.request().url()); return route.fulfill({ body: '' }); });
-  await page.goto('/');
+  await page.setContent('<!doctype html><html><body></body></html>');
   const sanitized = await page.evaluate(({ source }) => {
     const doc = new DOMParser().parseFromString(`<html><head>
       <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline'">
